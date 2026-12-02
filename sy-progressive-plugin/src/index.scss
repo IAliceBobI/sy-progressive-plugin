@@ -193,7 +193,7 @@ html[data-theme-mode="dark"] {
 // ============================================================
 // 浮条 tooltip 自建单例（floatTip.ts）：复用思源 .tooltip 类观感；纯提示模式勿拦指针
 // （原生 #tooltip 因同步悬浮要点链接而刻意可拦——会与按钮 hover 几何互扰，见
-// debugging/e2e/floatbar.md「平铺区按钮 tooltip 会被行容器裁切」□1 增量）。规则挂 id 常驻，show 里
+// debugging/e2e/floatbar/tooltip-clip.md「平铺区按钮 tooltip 会被行容器裁切」□1 增量）。规则挂 id 常驻，show 里
 // removeAttribute("style") 清定位不误伤。容器恒 pointer-events:none 勿拦指针（原生
 // 单例因同步悬浮要点链接而刻意可拦，我们无此需求）；detail 模式（--detail 类）也仅
 // 解锁「详细说明」详情行本身——northTipPos 北侧不足翻南侧时整盒 auto 的 tip 会压住

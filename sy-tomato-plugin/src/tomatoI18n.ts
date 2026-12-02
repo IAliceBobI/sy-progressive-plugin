@@ -523,6 +523,84 @@ export class TomatoI18n extends TomatoI18nABC {
             default: return "Off: hides the panel and entry points; existing annotation marks and their view bubbles stay in the document (click a mark to view or delete)";
         }
     }
+    /** 批注「就近常显」开关（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 1 条）：
+     *  开着时每条批注是一张小卡片就近排在空白处、引线连回原文；手机端无效 */
+    public get 批注就近常显() {
+        switch (this.lang) {
+            case "zh_CN": return "批注就近常显（卡片排在空白处，引线连回原文）";
+            case "zh_CHT": return "批註就近常顯（卡片排在空白處，引線連回原文）";
+            case "ja_JP": return "注釈を近くに常時表示（カードを空白に並べ、線で原文につなぐ）";
+            case "en_US":
+            default: return "Show annotations beside the text (cards in nearby blank space, linked back by a line)";
+        }
+    }
+    // 批注自己的颜色（Pro，2026-12-02）：气泡 foot 的色点按钮和色板
+    public get 批注颜色() {
+        switch (this.lang) {
+            case "zh_CN": return "批注颜色";
+            case "zh_CHT": return "批註顏色";
+            case "ja_JP": return "注釈の色";
+            case "en_US":
+            default: return "Annotation color";
+        }
+    }
+    /** 色板上每个色点的名字，n 是 libs/annoColors.ts 的 ANNO_PALETTE 里的色号（0＝默认） */
+    public 色板颜色名(n: number) {
+        switch (this.lang) {
+            case "zh_CN": return { 0: "默认颜色", 1: "红", 3: "蓝", 4: "绿", 9: "品红", 10: "青", 12: "黄褐", 5: "灰" }[n] ?? "";
+            case "zh_CHT": return { 0: "預設顏色", 1: "紅", 3: "藍", 4: "綠", 9: "洋紅", 10: "青", 12: "黃褐", 5: "灰" }[n] ?? "";
+            case "ja_JP": return { 0: "デフォルト", 1: "赤", 3: "青", 4: "緑", 9: "マゼンタ", 10: "ティール", 12: "黄褐", 5: "グレー" }[n] ?? "";
+            case "en_US":
+            default: return { 0: "Default color", 1: "Red", 3: "Blue", 4: "Green", 9: "Magenta", 10: "Teal", 12: "Olive", 5: "Gray" }[n] ?? "";
+        }
+    }
+    // 就近常显的引线样式（Pro，2026-12-02）：弧线免费，直线、虚线要激活
+    public get 引线样式() {
+        switch (this.lang) {
+            case "zh_CN": return "引线样式";
+            case "zh_CHT": return "引線樣式";
+            case "ja_JP": return "引線のスタイル";
+            case "en_US":
+            default: return "Leader line style";
+        }
+    }
+    public get 引线弧线() {
+        switch (this.lang) {
+            case "zh_CN": return "弧线";
+            case "zh_CHT": return "弧線";
+            case "ja_JP": return "曲線";
+            case "en_US":
+            default: return "Curve";
+        }
+    }
+    public get 引线直线() {
+        switch (this.lang) {
+            case "zh_CN": return "直线";
+            case "zh_CHT": return "直線";
+            case "ja_JP": return "直線";
+            case "en_US":
+            default: return "Straight";
+        }
+    }
+    public get 引线虚线() {
+        switch (this.lang) {
+            case "zh_CN": return "虚线";
+            case "zh_CHT": return "虛線";
+            case "ja_JP": return "破線";
+            case "en_US":
+            default: return "Dashed";
+        }
+    }
+    // 就近常显的卡片不透明度（2026-12-02 bear 定）：平时卡片和引线按这个值画，醒目时才完全不透明
+    public get 卡片不透明度() {
+        switch (this.lang) {
+            case "zh_CN": return "卡片不透明度";
+            case "zh_CHT": return "卡片不透明度";
+            case "ja_JP": return "カードの不透明度";
+            case "en_US":
+            default: return "Card opacity";
+        }
+    }
     public get 形态下划线式() {
         switch (this.lang) {
             case "zh_CN": return "下划线式";
@@ -1214,6 +1292,27 @@ export class TomatoI18n extends TomatoI18nABC {
             case "ja_JP": return "注釈の読み込みに失敗しました";
             case "en_US":
             default: return "Failed to load annotation, please retry";
+        }
+    }
+    /** 草稿本顺延提示（2026-12-01）：设置里指定的草稿笔记本已关闭，这次改用当前文档所在的笔记本——
+     *  设置不动，只说一声。笔记本名是用户起的，原样带入 */
+    public 草稿本已关闭改用当前本(closedName: string, curName: string) {
+        switch (this.lang) {
+            case "zh_CN": return `批注草稿笔记本「${closedName}」已关闭，这次改用当前文档所在的笔记本「${curName}」；要换请到 设置 → 批注 → 草稿存放笔记本`;
+            case "zh_CHT": return `批註草稿筆記本「${closedName}」已關閉，這次改用目前文件所在的筆記本「${curName}」；要換請到 設定 → 批註 → 草稿存放筆記本`;
+            case "ja_JP": return `注釈の下書きノート「${closedName}」は閉じられています。今回は現在のドキュメントのノート「${curName}」を使います。変更は 設定 → 注釈 → 下書き保存ノート から`;
+            case "en_US":
+            default: return `Annotation draft notebook "${closedName}" is closed, so the current document's notebook "${curName}" is used this time; change it in Settings → Annotations → Draft notebook`;
+        }
+    }
+    /** 草稿文档建不成时的原因提示：reason 接内核原话（如「查询笔记本失败」），指路到设置 */
+    public 草稿文档建不成(reason: string) {
+        switch (this.lang) {
+            case "zh_CN": return `批注草稿文档建不成：${reason}。请到 设置 → 批注 → 草稿存放笔记本 换一个开着的笔记本`;
+            case "zh_CHT": return `批註草稿文件建不成：${reason}。請到 設定 → 批註 → 草稿存放筆記本 換一個開著的筆記本`;
+            case "ja_JP": return `注釈の下書きドキュメントを作成できません：${reason}。設定 → 注釈 → 下書き保存ノート で開いているノートを選び直してください`;
+            case "en_US":
+            default: return `Could not create the annotation draft document: ${reason}. Pick an open notebook in Settings → Annotations → Draft notebook`;
         }
     }
     public get 批注编辑器加载中() {
@@ -10643,6 +10742,173 @@ export class TomatoI18n extends TomatoI18nABC {
             default: return "Word wires connect within one document";
         }
     }
+    // 一个词可以挂多条线（设计 docs/superpowers/specs/2026-11-27-mindwire-chain-design.md「五、怎么连」第 4 条、
+    // 「六、出错怎么办」第 3 条，MindWire startWordWire/finishWordWire）：选词判定和写入失败的提示
+    public get 这几个字已经有线了() {
+        switch (this.lang) {
+            case "zh_CN": return "这几个字已经有线了";
+            case "zh_CHT": return "這幾個字已經有線了";
+            case "ja_JP": return "この文字にはすでに線が引かれています";
+            case "en_US":
+            default: return "These words already have a wire";
+        }
+    }
+    public get 这个词已经在这条线上了() {
+        switch (this.lang) {
+            case "zh_CN": return "这个词已经在这条线上了";
+            case "zh_CHT": return "這個詞已經在這條線上了";
+            case "ja_JP": return "この語はすでにこの線上にあります";
+            case "en_US":
+            default: return "This word is already on this wire";
+        }
+    }
+    public get 没连上再试一次() {
+        switch (this.lang) {
+            case "zh_CN": return "没连上，再试一次";
+            case "zh_CHT": return "沒連上，再試一次";
+            case "ja_JP": return "接続できませんでした。もう一度やり直してください";
+            case "en_US":
+            default: return "Couldn't connect. Please try again";
+        }
+    }
+    // 给已有的线加词（设计 2026-11-27-mindwire-chain-design.md「五、怎么连」第 3 条，MindWire beginAddWord / finishAddWord）：
+    // 线的小条上三个钮的提示，同时也是划词工具条上连线钮、右键菜单项跟着变成的文字；后三条是顶部小条的那句话
+    public get 加到线头() {
+        switch (this.lang) {
+            case "zh_CN": return "加到线头";
+            case "zh_CHT": return "加到線頭";
+            case "ja_JP": return "線の先頭に追加";
+            case "en_US":
+            default: return "Add to start of wire";
+        }
+    }
+    public get 加到线尾() {
+        switch (this.lang) {
+            case "zh_CN": return "加到线尾";
+            case "zh_CHT": return "加到線尾";
+            case "ja_JP": return "線の末尾に追加";
+            case "en_US":
+            default: return "Add to end of wire";
+        }
+    }
+    public get 插进这段中间() {
+        switch (this.lang) {
+            case "zh_CN": return "插进这段中间";
+            case "zh_CHT": return "插進這段中間";
+            case "ja_JP": return "この区間の間に挿入";
+            case "en_US":
+            default: return "Insert between these two";
+        }
+    }
+    public get 选一个词加到线头() {
+        switch (this.lang) {
+            case "zh_CN": return "选一个词，加到线头";
+            case "zh_CHT": return "選一個詞，加到線頭";
+            case "ja_JP": return "語をひとつ選ぶと、線の先頭に追加します";
+            case "en_US":
+            default: return "Pick a word to add to the start of the wire";
+        }
+    }
+    public get 选一个词加到线尾() {
+        switch (this.lang) {
+            case "zh_CN": return "选一个词，加到线尾";
+            case "zh_CHT": return "選一個詞，加到線尾";
+            case "ja_JP": return "語をひとつ選ぶと、線の末尾に追加します";
+            case "en_US":
+            default: return "Pick a word to add to the end of the wire";
+        }
+    }
+    public get 选一个词插进这段中间() {
+        switch (this.lang) {
+            case "zh_CN": return "选一个词，插进这段中间";
+            case "zh_CHT": return "選一個詞，插進這段中間";
+            case "ja_JP": return "語をひとつ選ぶと、この区間の間に挿入します";
+            case "en_US":
+            default: return "Pick a word to insert between these two";
+        }
+    }
+    // 旧线升级（设计 2026-11-27-mindwire-chain-design.md「三、旧线怎么兼容」第 4、5 条，MindWire upgradeLegacyWire）：
+    // 在旧线的词上连线、给旧线加词，要先把那条旧线升级成新记法。升级的六个步骤里任何一步没做成都停、不回滚，
+    // 「正在升级」的标记留着，用户再点一次会接着做；长文档里只看得到一端、另一端其实在没加载出来的部分里时不升级
+    public get 升级没完成再试一次() {
+        switch (this.lang) {
+            case "zh_CN": return "升级没完成，再试一次";
+            case "zh_CHT": return "升級沒完成，再試一次";
+            case "ja_JP": return "アップグレードが完了しませんでした。もう一度やり直してください";
+            case "en_US":
+            default: return "Upgrade didn't finish. Please try again";
+        }
+    }
+    public get 另一头还没显示出来翻到它那里再连() {
+        switch (this.lang) {
+            case "zh_CN": return "这条线的另一头还没显示出来，翻到它那里再连";
+            case "zh_CHT": return "這條線的另一頭還沒顯示出來，翻到它那裡再連";
+            case "ja_JP": return "この線のもう一方の端はまだ表示されていません。そこまでスクロールしてからつないでください";
+            case "en_US":
+            default: return "The other end of this wire isn't on screen yet. Scroll to it and connect there";
+        }
+    }
+    // 表格单元格的内层编辑器只有右键时内核才递给插件：快捷键/工具条入口没右键过就写不了
+    // （硬写内核弹「状态异常」，MindWire setWordMark/removeWordMark）——按动作给两句话。
+    // 括号里那句是给「整页刚打开、还没在正文里点过」准备的：那时单元格里右键菜单没有连线项
+    // （内核还没记下当前编辑器，MindWire wordWireMenu 直接不出项），登记其实已经发生，照提示右键完
+    // 再走命令面板就通；在正文点一下之后菜单项也会出来（2026-11-27 mw-small 实测）
+    public get 表格单元格请先右键连线() {
+        switch (this.lang) {
+            case "zh_CN": return "在表格单元格里连线，请先在这一格点一下右键（菜单里没有连线项的话，先在正文里点一下再试）";
+            case "zh_CHT": return "在表格儲存格裡連線，請先在這一格點一下右鍵（選單裡沒有連線項的話，先在內文裡點一下再試）";
+            case "ja_JP": return "表のセル内で接続するには、先にそのセルを右クリックしてください（メニューに接続の項目がない場合は、先に本文をクリックしてからやり直してください）";
+            case "en_US":
+            default: return "To wire words in a table cell, right-click the cell first (if the menu has no wire item, click into the document body first and try again)";
+        }
+    }
+    public get 表格单元格请先右键摘标记() {
+        switch (this.lang) {
+            case "zh_CN": return "表格单元格里的连线标记没摘掉，请先在这一格点一下右键";
+            case "zh_CHT": return "表格單元格裡的連線標記沒摘掉，請先在這一格點一下右鍵";
+            case "ja_JP": return "表のセル内の接続マークを外せませんでした。先にそのセルを右クリックしてください";
+            case "en_US":
+            default: return "Couldn't remove the wire mark in a table cell. Right-click the cell first";
+        }
+    }
+    // 内核的内层小编辑器不止表格单元格一种：文档标题、数据库富文本格、列表脑图节点也是，里面写不了
+    // 连线标记（线画不出来；拿外层写内核弹「状态异常」）——不写，直说这里不支持（MindWire liteBlockMsg）。
+    // 文案说笼统的「这里」：挡下的地方不止一两种，逐个点名容易漏
+    public get 这里不支持连线() {
+        switch (this.lang) {
+            case "zh_CN": return "这里不支持连线，请在正文里选字";
+            case "zh_CHT": return "這裡不支援連線，請在內文中選字";
+            case "ja_JP": return "ここでは接続できません。本文中の語を選んでください";
+            case "en_US":
+            default: return "Word wires aren't supported here. Select words in the document body";
+        }
+    }
+    // 同一个限制落在划词快捷颜色上（QuickColor paint）：在单元格里选着字从命令面板运行「快捷颜色 N」，
+    // 内核递来的是外层编辑器，这一格没右键过就拿不到内层编辑器——不写，提示。
+    // 提示不指「先右键」：右键菜单开着时按 Esc，内核会把这一格的内层编辑器关掉（tableCellRichEditor.ts
+    // 的 Escape 分支，2026-11-27 mw-small 实测），重新点进去又是没登记的新编辑器，用户绕不出来；
+    // 快捷颜色也没有右键菜单项——所以指向单元格里现成的工具条「外观」钮（内核自己的叫法）。
+    // 叫用户「重新选一次字」：命令面板一开一关，内核把工具条收起了、选区恢复后也不重画，
+    // 不重选就看不到那个钮（2026-11-27 复审实测）
+    public get 表格单元格用工具条外观钮上色() {
+        switch (this.lang) {
+            case "zh_CN": return "表格单元格里用不了快捷颜色：重新选一次字，点选区上方工具条的「外观」钮上色";
+            case "zh_CHT": return "表格儲存格裡用不了快捷顏色：重新選一次字，點選區上方工具列的「外觀」鈕上色";
+            case "ja_JP": return "表のセル内ではクイックカラーを使えません。選択し直して、選択範囲の上のツールバーの「外観」ボタンで色を付けてください";
+            case "en_US":
+            default: return "Quick colors don't work inside a table cell. Select the text again and use the Appearance button on the toolbar above the selection";
+        }
+    }
+    // 列表脑图节点这类内层编辑器里也不写（拿外层写内核弹「内容已更新，请重新编辑」的错误条）
+    public get 这里不支持快捷上色() {
+        switch (this.lang) {
+            case "zh_CN": return "这里用不了快捷颜色";
+            case "zh_CHT": return "這裡用不了快捷顏色";
+            case "ja_JP": return "ここではクイックカラーを使えません";
+            case "en_US":
+            default: return "Quick colors aren't available here";
+        }
+    }
     public get 关联() {
         switch (this.lang) {
             case "zh_CN": return "关联";
@@ -10704,6 +10970,46 @@ export class TomatoI18n extends TomatoI18nABC {
             case "ja_JP": return "導線を削除";
             case "en_US":
             default: return "Delete wire";
+        }
+    }
+    /** 词级线的箭头（设计 2026-11-25-mindwire-small-batch-design.md「一、箭头」）：迷你条「箭头」钮的提示 */
+    public get 箭头() {
+        switch (this.lang) {
+            case "zh_CN": return "箭头";
+            case "zh_CHT": return "箭頭";
+            case "ja_JP": return "矢印";
+            case "en_US":
+            default: return "Arrow";
+        }
+    }
+    /** 词级线的「调头」钮（迷你条「箭头」钮旁，只在箭头开着时出）：只翻箭头方向 */
+    public get 调头() {
+        switch (this.lang) {
+            case "zh_CN": return "调头";
+            case "zh_CHT": return "調頭";
+            case "ja_JP": return "向きを反転";
+            case "en_US":
+            default: return "Flip arrow";
+        }
+    }
+    /** 右键菜单「从线上去掉这个词」：选区落在一个带节点标记的词里才出；点了摘掉这个词的节点标记，线记录由清理去改 */
+    public get 从线上去掉这个词() {
+        switch (this.lang) {
+            case "zh_CN": return "从线上去掉这个词";
+            case "zh_CHT": return "從線上去掉這個詞";
+            case "ja_JP": return "線からこの語を外す";
+            case "en_US":
+            default: return "Remove word from wire";
+        }
+    }
+    /** 「从线上去掉这个词」的确认框正文：这个词同时在好几条线上，几条线会一起少掉它——先说清楚再去掉 */
+    public 这个词同时在几条线上(word: string, n: number): string {
+        switch (this.lang) {
+            case "zh_CN": return `「${word}」同时在 ${n} 条线上，去掉后这几条线都不再有它。`;
+            case "zh_CHT": return `「${word}」同時在 ${n} 條線上，去掉後這幾條線都不再有它。`;
+            case "ja_JP": return `「${word}」は ${n} 本の線に乗っています。外すと、どの線からもなくなります。`;
+            case "en_US":
+            default: return `"${word}" is on ${n} wires. Removing it takes it off all of them.`;
         }
     }
 
@@ -10787,6 +11093,37 @@ export class TomatoI18n extends TomatoI18nABC {
             case "ja_JP": return "語レベルの線は関係タイプで着色します：呼応/伏線/比喩/対比/因果";
             case "en_US":
             default: return "Word wires are colored by relation: echo / foreshadow / metaphor / contrast / cause";
+        }
+    }
+    // 划词快捷颜色（2026-11 流动兔反馈三件小改之二，设计 2026-11-25-mindwire-small-batch-design.md
+    // 「二、快捷颜色」）。名字跟槽位走、不跟色号走：用户把某个槽换成别的色号后名字不会说错
+    /** 四个颜色钮的名字（n＝槽号 1～4）：命令名与工具条钮提示共用 */
+    public 快捷颜色(n: number) {
+        switch (this.lang) {
+            case "zh_CN": return `快捷颜色 ${n}`;
+            case "zh_CHT": return `快捷顏色 ${n}`;
+            case "ja_JP": return `クイックカラー ${n}`;
+            case "en_US":
+            default: return `Quick color ${n}`;
+        }
+    }
+    public get 划词快捷颜色() {
+        switch (this.lang) {
+            case "zh_CN": return "划词快捷颜色";
+            case "zh_CHT": return "劃詞快捷顏色";
+            case "ja_JP": return "選択範囲のクイックカラー";
+            case "en_US":
+            default: return "Quick colors for selected text";
+        }
+    }
+    /** 设置卡末尾的说明（入口名照思源自己的叫法：设置 → 外观 → 管理颜色） */
+    public get 快捷颜色说明() {
+        switch (this.lang) {
+            case "zh_CN": return "想改某个色号本身的颜色，去思源的 设置 → 外观 → 管理颜色";
+            case "zh_CHT": return "想改某個色號本身的顏色，去思源的 設定 → 外觀 → 管理顏色";
+            case "ja_JP": return "特定の色番号そのものの色を変えたいときは、SiYuan の 設定 → スタイル → 色を管理 で変更してください";
+            case "en_US":
+            default: return "To change a color itself, go to SiYuan's Settings → Appearance → Manage colors";
         }
     }
     // 设置页重划 □1（2026-09-03）：左侧导航 9 域文案（「番茄钟」「闪卡」复用既有 key——

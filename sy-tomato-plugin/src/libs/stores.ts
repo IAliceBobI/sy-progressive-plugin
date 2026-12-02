@@ -1013,6 +1013,15 @@ export const mindWireWordWire = settingFactory("mindWireWordWire", true, STORAGE
 // 悬停弹出选色迷你条开关（bear 09-16 反馈：多线文档鼠标扫过频繁弹条打扰）；默认 true=
 // 现状；关后悬停只保留高亮不弹条（触屏长按唤出不受影响——无 hover 打扰问题）
 export const mindWireHoverBar = settingFactory("mindWireHoverBar", true, STORAGE_SETTINGS, null as TSK);
+// 划词快捷颜色（2026-11 流动兔反馈三件小改之二，QuickColor.ts）：总开关＋四个槽各用第几号思源内置字色
+// （1～13）。总开关默认关——不打扰现有用户，要用的人去设置里打开。名字故意不以 checkbox 结尾：那种
+// 名字会被 storageHotReload 当成结构性设置，一改就整插件重载；工具条项照思维导线连线钮的先例恒附，
+// 显隐靠运行时读开关，不必重载
+export const quickColorEnable = settingFactory("quickColorEnable", false, STORAGE_SETTINGS, null as TSK);
+export const quickColor1 = settingFactory("quickColor1", 1, STORAGE_SETTINGS, null as TSK);
+export const quickColor2 = settingFactory("quickColor2", 2, STORAGE_SETTINGS, null as TSK);
+export const quickColor3 = settingFactory("quickColor3", 3, STORAGE_SETTINGS, null as TSK);
+export const quickColor4 = settingFactory("quickColor4", 4, STORAGE_SETTINGS, null as TSK);
 export const aiBoxMenuShow = settingFactory("aiBoxMenuShow", true, STORAGE_SETTINGS, null as TSK);
 export const aiBoxPrompts = settingFactory("aiBoxPrompts", [], STORAGE_SETTINGS, null as TSK);
 export const fastNoteBoxCheckbox = settingFactory("fastNoteBoxCheckbox", false, STORAGE_SETTINGS, null as TSK);
@@ -1061,6 +1070,18 @@ export const commentBoxAnnoViewFontSize = settingFactory("commentBoxAnnoViewFont
 // 侧边栏引文摘要各自独立可调（设置面板三档行），默认 12=现状基线零回归；范围 11~20（面板 select 档位）。
 export const commentBoxAnnoReplyFontSize = settingFactory("commentBoxAnnoReplyFontSize", 12, STORAGE_SETTINGS, null as TSK);
 export const commentBoxAnnoQuoteFontSize = settingFactory("commentBoxAnnoQuoteFontSize", 12, STORAGE_SETTINGS, null as TSK);
+// 批注「就近常显」（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 1 条）：
+// 开着时每条批注是一张小卡片就近排在空白处、引线连回原文（libs/annoLayer.ts）。默认关；开关一改即时生效
+// （annoLayer 自己订阅本 store，不走结构性重载——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoNearby = settingFactory("commentBoxAnnoNearby", false, STORAGE_SETTINGS, null as TSK);
+// 就近常显的引线样式（Pro，2026-12-02 bear 定）：curve 弧线（默认、免费）、straight 直线、dashed 虚线（要激活 Pro）。
+// 没激活时存的是直线、虚线也画弧线（libs/annoLayer.ts 的 effectiveLeaderStyle）。改了即时生效（annoLayer 自己订阅，
+// 只重画引线不重排卡片——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoLeaderStyle = settingFactory("commentBoxAnnoLeaderStyle", "curve", STORAGE_SETTINGS, null as TSK);
+// 就近常显的卡片不透明度（%，2026-12-02 bear 定「默认有一点透明，更突出原文；鼠标碰到的整组才完全不透明」）：
+// 卡片和引线平时按它画，设置里是滑杆（30～100、每格 5，默认 80；取值规矩见 libs/annoLayer.ts 的 cardOpacityOf）。
+// 改了即时生效（annoLayer 自己订阅，只改层上的变量、不重排——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoCardOpacity = settingFactory("commentBoxAnnoCardOpacity", 80, STORAGE_SETTINGS, null as TSK);
 
 // ---------------
 

@@ -192,19 +192,30 @@ html[data-theme-mode="dark"] {
    正交区分；前缀限定选择器不碰批注/普通链接；圆点 absolute 伪元素零布局占位。
    accent 变量由渲染管线按关系色写 span inline（免费档全线 color4 兜底）。
    ===================================================================== */
+// 词上带链接标记的两种词，样式同进同出：旧线号的链接（#tomato-mindwire-线号）和新记法的节点标记
+// （#tomato-mindnode-节点号，设计 2026-11-27-mindwire-chain-design.md「四、怎么画」第 10 条：节点身上的
+// 圆点和淡背景沿用现在锚词的）。只补新前缀、旧规则原样。data-type 用 ~= 词匹配：内核把加粗等行内格式
+// 并进锚 span 成复合词表（"strong a"），精确匹配漏带格式的词。
+// 这个变量是逗号列表：要用就整条选择器都是它（#{$tomato-wire-mark} {…}），带前缀/后缀的写法嵌在它里面
+// （html[data-theme-mode="dark"] { #{$tomato-wire-mark} {…} }、&.tomato-mind-wire-top::after {…}）——
+// 直接在它前后拼文字（#{$tomato-wire-mark}.cls、html[x] #{$tomato-wire-mark}）编译出来的选择器只有一头
+// 带上那段文字（tests/unit/mindWireDraw.test.ts 样式那一组盯着）
+$tomato-wire-mark: '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"]',
+  '.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindnode-"]';
+
 // 词级 path 修饰类：round 圆头短虚线更精致（块级保持 butt 现状，spec §4.1.3）
 .tomato-mind-wire-path--word {
   stroke-linecap: round;
 }
 
-.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"] {
+#{$tomato-wire-mark} {
   color: inherit;
   text-decoration-line: none;
   cursor: pointer;
   position: relative;
   transition: background-color 0.15s;
 
-  // 圆点中心 ≈ 字底+4.5px，曲线起点 y=rect.bottom+8 与之衔接（spec §4.1.1）
+  // 圆点中心 ≈ 字底+4.5px；线在没坐箭头的那一头一直画到这里（有箭头的那头停在 rect.bottom+11，顶缘 6~11，spec §4.1.1）
   &::after {
     content: "";
     position: absolute;
@@ -246,6 +257,22 @@ html[data-theme-mode="dark"] {
   &.tomato-mind-wire-nodot::after {
     display: none;
   }
+
+  // 箭头端（设计 2026-11-25-mindwire-small-batch-design.md「一、箭头」）：圆点换成 svg 三角形
+  // （渲染层画），藏掉 CSS 点——线跨行而词没折行时圆点全靠这个 ::after，只跳过 svg circle
+  // 会在箭头脚下剩一个圆点；线数回落/关箭头由 clearWordMarks 摘类恢复
+  &.tomato-mind-wire-arrow::after {
+    display: none;
+  }
+}
+
+// 浮窗里的线层画出了线：正文区下面垫一块空白，不然同行弧的下半截被浮窗的滚动容器裁掉（MindWire.ts 的
+// POPOVER_PAD_CLASS，画线时挂、没线和拆层时摘）。必须 !important：思源给这个元素写的是内联 padding
+// （app/src/protyle/ui/padding.ts 的 BACKLINK_EDITOR_PADDING），拖动浮窗大小时还会整个重写一遍（resize → setPadding）；
+// 样式表里的普通规则压不过内联（2026-12-01 实测：类挂上了、算出来还是 4px）。44 是照真机定的：单条同行弧最低处
+// 在正文区底边往下三十来像素，再留一点余量
+.block__popover .protyle-wysiwyg.tomato-mind-wire-popover-pad {
+  padding-bottom: 44px !important;
 }
 
 @keyframes tomato-mind-wire-flash {
@@ -424,6 +451,44 @@ html[data-theme-mode="dark"] {
   background: var(--b3-border-color);
 }
 
+// 迷你条「箭头」钮（设计 2026-11-25-mindwire-small-batch-design.md「一、箭头」，不分免费/Pro）：
+// 方钮同删除钮，图标=思源自带 #iconForward；开着时 aria-pressed="true"=按下态
+// （状态栏番茄钟运行档位同款配色）。
+// 「加到线头」「加到线尾」「插进这段中间」三个加词钮（设计 2026-11-27-mindwire-chain-design.md「四、怎么画」第 6 条、
+// 「五、怎么连」第 3 条）、箭头钮旁的「调头」钮（#iconRefresh，只在箭头开着时出）和箭头钮是同一副长相：
+// 一样大的方钮、12px 图标（#iconLeft / #iconRight / #iconAdd / #iconRefresh）、悬停亮主色。
+// 它们没有「开着」这一说，不带 aria-pressed，下面那条按下态只落在箭头钮上
+.tomato-mind-wire-arrow-btn,
+.tomato-mind-wire-flip-btn,
+.tomato-mind-wire-add-btn {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  display: grid;
+  place-items: center;
+  color: var(--b3-theme-on-surface);
+
+  svg {
+    width: 12px;
+    height: 12px;
+  }
+
+  &:hover {
+    color: var(--b3-theme-primary);
+    background: var(--b3-list-hover, var(--b3-theme-surface-lighter));
+    border-radius: 4px;
+  }
+}
+
+.tomato-mind-wire-arrow-btn[aria-pressed="true"] {
+  color: var(--b3-theme-primary);
+  background-color: var(--b3-theme-primary-lightest);
+  border-radius: 4px;
+}
+
 .tomato-mind-wire-x {
   width: 20px;
   height: 20px;
@@ -490,6 +555,9 @@ html[data-theme-mode="dark"] .toolbar__item.tomato-topbar-gear {
   --tomato-anno-bg: color-mix(in srgb, var(--b3-theme-secondary) 12%, transparent);
   --tomato-anno-bg-hover: rgba(255, 146, 0, 0.2);
   --tomato-anno-bg-hover: color-mix(in srgb, var(--b3-theme-secondary) 20%, transparent);
+  /* 醒目（碰到这条批注的卡片、引线，或标记本身；就近常显）：再深一档，亮 32%（暗 36%） */
+  --tomato-anno-bg-active: rgba(255, 146, 0, 0.32);
+  --tomato-anno-bg-active: color-mix(in srgb, var(--b3-theme-secondary) 32%, transparent);
 }
 
 /* 暗色主题（思源 loadAssets 权威判别 html[data-theme-mode]，不裸用 prefers-color-scheme）：
@@ -499,6 +567,8 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
   --tomato-anno-bg: color-mix(in srgb, var(--b3-theme-secondary) 15%, transparent);
   --tomato-anno-bg-hover: rgba(255, 146, 0, 0.24);
   --tomato-anno-bg-hover: color-mix(in srgb, var(--b3-theme-secondary) 24%, transparent);
+  --tomato-anno-bg-active: rgba(255, 146, 0, 0.36);
+  --tomato-anno-bg-active: color-mix(in srgb, var(--b3-theme-secondary) 36%, transparent);
 }
 
 /* 块级批注：左缘色条 + 全块下划线（宿主 class 由 Annotations 运行时同步，spec §6）。
@@ -536,8 +606,14 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
     width: 14px;
   }
 
-  &:hover::before {
+  /* 鼠标移上去，或者碰到了这条批注的卡片、引线（醒目，就近常显的画层打 --active）：色条加宽、下划线加粗一档 */
+  &:hover::before,
+  &.tomato-anno-block--active::before {
     width: 4px;
+  }
+
+  &.tomato-anno-block--active {
+    text-decoration-thickness: calc((var(--tomato-anno-underline-width, 2) + 1) * 1px);
   }
 }
 
@@ -554,14 +630,27 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
     text-decoration-thickness: calc(var(--tomato-anno-underline-width, 2) * 1px);
     text-underline-offset: var(--tomato-anno-underline-offset, 3px);
     text-decoration-skip-ink: none;
+    /* 微底色从这个标记自己的 --tomato-anno-color 派生：批注设了自己的颜色（Pro；libs/annoColors.ts 按批注 id
+       写的样式规则把 --tomato-anno-color 落到标记上），底色就是同一个色相；没设就是上面 .protyle-wysiwyg 的番茄橙。
+       比例和上面一样（亮 12%/20%，暗色见下方覆盖）。不支持 color-mix 的老内核这两行不生效，沿用上面落下来的
+       rgba 兜底：彩色批注的底色是橙的，下划线仍是对的 */
+    --tomato-anno-bg: color-mix(in srgb, var(--tomato-anno-color) 12%, transparent);
+    --tomato-anno-bg-hover: color-mix(in srgb, var(--tomato-anno-color) 20%, transparent);
+    --tomato-anno-bg-active: color-mix(in srgb, var(--tomato-anno-color) 32%, transparent);
     background-color: var(--tomato-anno-bg);
     border-radius: 2px;
     padding: 0 2px; /* 只留横向：纵向 padding 会在多行选区行间串色 */
     cursor: pointer;
-    transition: background-color 0.15s;
+    transition: background-color 0.15s, text-decoration-thickness 0.12s;
 
     &:hover {
       background-color: var(--tomato-anno-bg-hover);
+    }
+
+    /* 醒目（碰到这条批注的卡片、引线，或标记本身；就近常显的画层打 --active）：底色再深一档、下划线加粗一档 */
+    &.tomato-anno-mark--active {
+      background-color: var(--tomato-anno-bg-active);
+      text-decoration-thickness: calc((var(--tomato-anno-underline-width, 2) + 1) * 1px);
     }
   }
 
@@ -585,6 +674,168 @@ html[data-theme-mode="dark"] .protyle-wysiwyg {
   }
 }
 
+/* 暗色主题：标记自己的颜色派生的微底色也提一档（15%/24%，和上面 .protyle-wysiwyg 那组暗色覆盖同比例） */
+html[data-theme-mode="dark"] .protyle-wysiwyg div[custom-tomato-annotations] {
+  span[data-type~="a"][data-href^="#tomato-anno-"],
+  a[href^="#tomato-anno-"] {
+    --tomato-anno-bg: color-mix(in srgb, var(--tomato-anno-color) 15%, transparent);
+    --tomato-anno-bg-hover: color-mix(in srgb, var(--tomato-anno-color) 24%, transparent);
+    --tomato-anno-bg-active: color-mix(in srgb, var(--tomato-anno-color) 36%, transparent);
+  }
+}
+
+/* =====================================================================
+   番茄批注 · 就近常显（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md
+   「画层要守的页面约定」）。层挂在正文所在的 .protyle-content 下（绝对定位、内容坐标，随内容滚动、
+   滚动期零重算）；整层 pointer-events:none，卡片自己 auto。类名和数据属性实测脚本靠它读数，别改名。
+   卡片盒子：字号跟 --tomato-anno-note-fs（查看字号）、行高 1.5、上下内边距 6、边框 1——
+   libs/annoLayer.ts 排卡时按同一组数算高（CARD_PAD_Y/CARD_BORDER），改这里要同步改那里。
+   ===================================================================== */
+.tomato-anno-layer {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  pointer-events: none;
+  z-index: 1; // 和思维导线层同档：压在正文上、在内核的菜单/气泡/块柄之下
+}
+
+.tomato-anno-leaders {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+/* 上层引线：醒目那条引线挪到这里（挪的是同一个 path），画在别的卡片上面——卡片 1、它 2、醒目的卡片 3 */
+.tomato-anno-leaders-top {
+  z-index: 2;
+}
+
+/* 引线：细线、和批注标记同色（这条批注自己设了颜色就用它的）、不带箭头 */
+path.tomato-anno-leader {
+  fill: none;
+  stroke: var(--tomato-anno-note-color, var(--b3-theme-secondary));
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  pointer-events: none;
+  /* 平时按设置「卡片不透明度」画（annoLayer 写在层上的变量，和卡片同一个值），醒目时才是 1 */
+  opacity: var(--tomato-anno-note-opacity, 1);
+  transition: opacity 0.2s ease-out, stroke-width 0.12s ease-out;
+
+  /* 醒目：加粗、完全不透明（鼠标碰到这条批注的卡片、引线、正文标记任何一样）。写在 --faded 前面：真撞上了也是透明赢 */
+  &.tomato-anno-leader--active {
+    stroke-width: 2.4;
+    opacity: 1;
+  }
+
+  &.tomato-anno-leader--faded {
+    opacity: 0.12;
+  }
+
+  /* 虚线（Pro）：走的还是弧线的路径，这里把它断开（data-style＝生效的那一档，annoLayer 排卡时写的） */
+  &[data-style="dashed"] {
+    stroke-dasharray: 5 4;
+  }
+}
+
+.tomato-anno-note {
+  // 4 行截断：-webkit-box + line-clamp（别改成 flex，省略号会静默失效）
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+  overflow: hidden;
+  box-sizing: border-box;
+  position: absolute;
+  z-index: 1;
+  padding: 6px 8px 6px 10px;
+  font-size: var(--tomato-anno-note-fs, 13px);
+  line-height: 1.5;
+  color: var(--b3-theme-on-surface);
+  background: var(--b3-theme-surface);
+  border: 1px solid var(--b3-border-color);
+  // 左边一条色条：这条批注自己的颜色（annoLayer 写在 --tomato-anno-note-color 上），缺省番茄橙
+  border-left: 3px solid var(--tomato-anno-note-color, var(--b3-theme-secondary));
+  border-radius: 6px;
+  box-shadow: var(--b3-dialog-shadow);
+  pointer-events: auto;
+  cursor: pointer;
+  /* 平时按设置「卡片不透明度」画（annoLayer 写在层上的变量），正文更突出；醒目、悬停时才是 1 */
+  opacity: var(--tomato-anno-note-opacity, 1);
+  transition: opacity 0.2s ease-out;
+
+  p {
+    margin: 0;
+  }
+
+  ul,
+  ol {
+    margin: 0;
+    padding-left: 1.2em;
+  }
+
+  &[data-place="overlay"] {
+    /* 叠放兜底：半透明压在字上（写在醒目、--faded 前面：同特异性后者赢）。封顶 86%——「卡片不透明度」
+       拉到 100 也不盖死底下的字（annoLayer 算好写在另一个变量上） */
+    opacity: var(--tomato-anno-overlay-opacity, 0.86);
+  }
+
+  /* 鼠标移上去，或者碰到了这条批注的引线、正文标记（醒目，annoLayer 打 --active）：变不透明、浮到最上层、
+     边框换成这条批注的颜色、在原地展开全文（不重新找位置） */
+  &:hover,
+  &.tomato-anno-note--active {
+    opacity: 1;
+    z-index: 3;
+    border-color: var(--tomato-anno-note-color, var(--b3-theme-secondary));
+  }
+
+  &[data-expand="down"]:hover,
+  &[data-expand="down"].tomato-anno-note--active {
+    height: auto !important; // 排卡时写了 inline 高度（4 行封顶），展开要放开
+    -webkit-line-clamp: unset;
+  }
+
+  &[data-expand="up"]:hover,
+  &[data-expand="up"].tomato-anno-note--active {
+    height: auto !important;
+    -webkit-line-clamp: unset;
+    top: auto !important;
+    bottom: var(--tomato-anno-note-bottom, auto) !important; // 底边钉住（排卡时写的：底边到层底的距离）
+  }
+
+  &.tomato-anno-note--faded {
+    /* 正在改这一块：淡到几乎看不见，鼠标能点到下面的字。写在醒目后面：真撞上了也是它赢 */
+    opacity: 0.12;
+    pointer-events: none;
+  }
+}
+
+/* 窗口变化的过程中：整层先淡出，稳定后找好位置再淡入。写在卡片规则之后、悬停态和醒目态也点名——
+   同特异性靠后者赢，不能让叠放的 0.86 和悬停、醒目的 1 把它顶掉 */
+.tomato-anno-layer--settling {
+  path.tomato-anno-leader,
+  .tomato-anno-note,
+  .tomato-anno-note:hover,
+  .tomato-anno-note--active {
+    opacity: 0;
+    pointer-events: none;
+  }
+}
+
+/* 量高用的探针卡片：不截断、看不见、点不到，量完就摘 */
+.tomato-anno-note--measure {
+  display: block;
+  -webkit-line-clamp: unset;
+  visibility: hidden;
+  pointer-events: none;
+  left: -99999px !important;
+  top: 0 !important;
+  opacity: 0;
+}
+
 /* =====================================================================
    番茄批注 · 选区形态扩展（视觉稿 v2 · 2026-08-31，唯一事实源 spec §11）。
    拍板实装：马克笔=M1 斜角手涂带 / 花边框=F2 文字流蝴蝶 / 装饰串线型=圆点+圆圈；
@@ -598,7 +849,8 @@ html[data-tomato-anno-bg="off"] .protyle-wysiwyg div[custom-tomato-annotations] 
   a[href^="#tomato-anno-"] {
     background-color: transparent;
 
-    &:hover {
+    &:hover,
+    &.tomato-anno-mark--active {
       background-color: transparent;
     }
   }
@@ -632,7 +884,8 @@ html[data-tomato-anno-style="marker"] .protyle-wysiwyg div[custom-tomato-annotat
     background-repeat: no-repeat;
     border-radius: 0;
 
-    &:hover {
+    &:hover,
+    &.tomato-anno-mark--active {
       --tomato-anno-marker-band: var(--tomato-anno-marker-band-hover);
     }
   }
@@ -683,7 +936,8 @@ html[data-tomato-anno-style="frame"] .protyle-wysiwyg div[custom-tomato-annotati
     -webkit-box-decoration-break: clone;
     box-decoration-break: clone;
 
-    &:hover {
+    &:hover,
+    &.tomato-anno-mark--active {
       background-color: var(--tomato-anno-frame-bg-hover);
     }
 
@@ -1072,6 +1326,71 @@ html[data-tomato-anno-underline="ring-bead"] .protyle-wysiwyg {
   }
 }
 
+/* 色板（Pro，2026-12-02）：foot 色点按钮点开的一排色点，颜色写在 --tomato-anno-dot 上（AnnoBubble.svelte） */
+.tomato-anno-pop__palette {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--b3-border-color);
+}
+
+.tomato-anno-dot {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  box-sizing: border-box;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--tomato-anno-dot);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); // 浅色主题下灰、黄褐这类色点和底分不开，垫一圈细边
+  cursor: pointer;
+  transition: transform 0.12s ease-out;
+
+  &:hover:not(:disabled) {
+    transform: scale(1.18);
+  }
+
+  &.is-on {
+    border-color: var(--b3-theme-primary); // 当前色：外圈主色描边
+  }
+
+  &.is-locked {
+    opacity: 0.45; // 没激活 Pro：置灰，可点（点了提示＋弹解锁框）
+  }
+
+  &:disabled {
+    cursor: default;
+  }
+}
+
+.tomato-anno-sw {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 50%;
+  background: transparent;
+  cursor: pointer;
+
+  &:hover,
+  &.is-active {
+    border-color: var(--b3-theme-primary);
+  }
+
+  .tomato-anno-sw__dot {
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--tomato-anno-dot);
+    box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
+  }
+}
+
 /* □9 追加时间线：正文之后的思考路径（浅缩进+细分隔，与正文视觉分层） */
 .tomato-anno-pop__replies {
   margin-top: 6px;
@@ -1252,7 +1571,7 @@ html[data-tomato-anno-underline="ring-bead"] .protyle-wysiwyg {
 // 触屏无 hover 也可辨（非 hover 等价天然满足）。变量化供 flash keyframes 首尾帧
 // 引用（防首尾 transparent 洗掉常态底的二次闪烁）。hot 18% 特异性更高，单值覆盖
 // 不叠加（勿在此再加混合）
-.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"] {
+#{$tomato-wire-mark} {
   --tomato-mind-wire-word-bg: color-mix(in srgb, var(--tomato-mind-wire-accent, var(--b3-font-color4)) 10%, transparent);
   background-color: var(--tomato-mind-wire-word-bg);
   border-radius: 2px; // 常态底色有了可见边界，圆角对齐 hot 档
@@ -1260,15 +1579,19 @@ html[data-tomato-anno-underline="ring-bead"] .protyle-wysiwyg {
 
 // 暗色提档：思源权威判别通道 html[data-theme-mode]（批注段同款，不裸用 prefers-color-scheme）；
 // 暗底同比例混合可感性低，批注 12→15 先例同构收 13%
-html[data-theme-mode="dark"] .protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"] {
-  --tomato-mind-wire-word-bg: color-mix(in srgb, var(--tomato-mind-wire-accent, var(--b3-font-color4)) 13%, transparent);
+html[data-theme-mode="dark"] {
+  #{$tomato-wire-mark} {
+    --tomato-mind-wire-word-bg: color-mix(in srgb, var(--tomato-mind-wire-accent, var(--b3-font-color4)) 13%, transparent);
+  }
 }
 
 // 顶缘锚圆点（D13）：对端在上方时本端词顶出线，点翻字顶上方悬浮（底缘镜像：
-// 中心≈字顶−4.5px，与曲线起点 y=top−8 衔接）；隔离环/hot scale(1.4) 规格沿用
-.protyle-wysiwyg span[data-type~="a"][data-href^="#tomato-mindwire-"].tomato-mind-wire-top::after {
-  bottom: auto;
-  top: -7px;
+// 中心≈字顶−4.5px，与曲线起点 y=top−11 衔接（顶缘 6~11））；隔离环/hot scale(1.4) 规格沿用
+#{$tomato-wire-mark} {
+  &.tomato-mind-wire-top::after {
+    bottom: auto;
+    top: -7px;
+  }
 }
 
 // graphbox 期4 单击轻联动：编辑器对应块淡高亮 2s 渐隐（不滚动不抢焦点）。
@@ -1919,4 +2242,63 @@ html[data-theme-mode="dark"] .tomato-annochat-card__m--user {
    悬浮面板语境无此语义且会占掉半屏正文——外层容器选择器隐藏，组件内部机制零改动带 */
 .tomato-bk-float-panel__body > .bk-panel ~ div {
     display: none;
+}
+
+/* =====================================================================
+   划词快捷颜色（2026-11，QuickColor.ts；设计 2026-11-25-mindwire-small-batch-design.md「二、快捷颜色」）
+   工具条四个钮：内核只给画图标（四个钮用同一个调色板图标），是哪号色靠右下角的色点显示——
+   QuickColor.ts 同步时把槽的色号写进钮上的 --tomato-quick-color，并在钮里放一个色点元素
+   （.tomato-quick-color-toolbar-dot，背景色读这个自定义属性）；按钮被内核重建后，下一次同步会补回。
+   色点是真实元素、不是伪元素：工具条钮带 .b3-tooltips，内核的悬停提示就画在它的伪元素上
+   （app/src/assets/scss/component/_tooltips.scss，内容取 aria-label、默认透明、悬停才显示），
+   占了它提示文字就没了。手机、平板不出现这四钮。
+   ===================================================================== */
+.protyle-toolbar__item[data-type^="QuickColor "] {
+  position: relative;
+
+  > .tomato-quick-color-toolbar-dot {
+    position: absolute;
+    right: 1px;
+    bottom: 1px;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--tomato-quick-color, var(--b3-font-color1));
+    // 一圈工具条底色，把色点和图标隔开（与思维导线圆点的隔离环同一口径）
+    box-shadow: 0 0 0 1.5px var(--b3-theme-background);
+    // 只是个标记：鼠标落上去照常算点在钮上，提示照常出
+    pointer-events: none;
+  }
+}
+
+// 设置卡「划词快捷颜色」（ConfVisual.svelte）：每个槽一行 13 个色点，选中的描一圈主题色
+.tomato-quick-color-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin: 0 6px;
+  vertical-align: middle;
+}
+
+.tomato-quick-color-dot {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  // 一圈细边：暗色主题下深色号在设置卡底色上不糊成看不见
+  outline: 1px solid var(--b3-border-color);
+  outline-offset: 0;
+
+  &:hover {
+    outline: 2px solid var(--b3-theme-primary);
+    outline-offset: 1px;
+  }
+
+  &--selected,
+  &--selected:hover {
+    outline: 2px solid var(--b3-theme-primary);
+    outline-offset: 2px;
+  }
 }

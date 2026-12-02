@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 // 与 tomato 同款（tests/unit 是 node 无实例纯函数单测；e2e 走 agent-browser 不进 vitest）。
 // siyuan npm 包只有类型声明、无运行时入口；跨插件 import 链（tomato libs）全靠
 // named-import "siyuan"，单测里落到 Proxy stub 上（resolve.alias/plugins 必须在
-// project 条目内，根级不被 projects 继承——tooling.md「vitest 子目录运行」同源）。
+// project 条目内，根级不被 projects 继承——tooling-testing.md「vitest 单测必须在插件子目录跑」同源）。
 export default defineConfig({
   test: {
     globals: true,
