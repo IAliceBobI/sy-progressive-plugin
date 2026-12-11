@@ -1082,6 +1082,14 @@ export const commentBoxAnnoLeaderStyle = settingFactory("commentBoxAnnoLeaderSty
 // 卡片和引线平时按它画，设置里是滑杆（30～100、每格 5，默认 80；取值规矩见 libs/annoLayer.ts 的 cardOpacityOf）。
 // 改了即时生效（annoLayer 自己订阅，只改层上的变量、不重排——别登记进 STRUCTURAL_KEYS）
 export const commentBoxAnnoCardOpacity = settingFactory("commentBoxAnnoCardOpacity", 80, STORAGE_SETTINGS, null as TSK);
+// 批注「显示在段落下面」（纯文字，2026-12-03 bear 定）：开着时每个带批注的段落下面直接用文字显示它的批注，正文
+// 自动让位（libs/annoInline.ts）。和就近常显二选一（ConfAnno 里开一个会关掉另一个；两个都开会重复显示）。默认关；
+// 开关一改即时生效（annoInline 自己订阅本 store，不走结构性重载——别登记进 STRUCTURAL_KEYS）
+export const commentBoxAnnoBelow = settingFactory("commentBoxAnnoBelow", false, STORAGE_SETTINGS, null as TSK);
+// 批注「存成文档里的块」（2026-12-03 bear 定）：开着时新建批注会在被批的段落后面落一个引述块——块是文档里的正经块，
+// 能被引用、能互相链接；块属性里的批注记录仍是正本，块里改字记录跟着变、气泡里改块跟着变（libs/annoBlockSync.ts）。
+// 关掉只是以后不落块，已经落了的块照旧是批注。默认关；只管「新建时落不落块」，不走结构性重载——别登记进 STRUCTURAL_KEYS
+export const commentBoxAnnoBlock = settingFactory("commentBoxAnnoBlock", false, STORAGE_SETTINGS, null as TSK);
 
 // ---------------
 

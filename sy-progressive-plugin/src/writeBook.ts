@@ -322,6 +322,17 @@ export function retargetCtime(value: string, targetBookID: string): string {
     return `${done ? "🔨#" : ""}${targetBookID}#${parts.at(-1)}`;
 }
 
+/** 换籍/转出时跟着 ctime 一起改摘抄文档的 progmark（保建档毫秒，只换归属键）。摘抄文档
+ *  建档时 progmark 与 ctime 同笔写成同一本书（digestUtils.newDigestDoc）；此后归属只认
+ *  ctime（池清单、徽章都查它），而「在摘抄里再摘抄」的归属链第一环读的是 progmark——只改
+ *  ctime 不改它，两者就分叉：素材「转出为摘抄」后 progmark 仍指写作书，在它里面再摘一篇
+ *  又成了那本书的素材（群反馈 650189 2026-12-10）。形态不符（没有 progmark / 不是摘抄建档
+ *  形态）返回 ""=调用方不动它。 */
+export function retargetProgmark(mark: string | null | undefined, targetBookID: string): string {
+    const m = new RegExp(`^${TEMP_CONTENT}#\\d{14}-[a-z0-9]{7},(\\d+)$`).exec(mark ?? "");
+    return m ? `${TEMP_CONTENT}#${targetBookID},${m[1]}` : "";
+}
+
 /** 直喂素材标题的取文：首块 kramdown 里第一条可读内容行，剥行首 markdown 记号
  *  （标题/列表/引用）与围栏行（sb 胶囊 {{{row/}}}、代码块 ```——直取成乱码标题，
  *  reasoning P1-2），取前 10 字（对齐摘抄标题 allText.slice(0,10) 形态）；全空兜底「素材」 */
@@ -428,9 +439,12 @@ export async function moveDigestToPool(targetBookID: string, digestDocID: string
     // 重试 moveDocs 无害、setBlockAttrs 补上即闭环，期间池查询按 IAL 归属旧书仍可见
     await siyuan.moveDocs([from.path], to.path, to.box);
     debugLog("matfeed", `moveToPool moved doc=${digestDocID} to book=${targetBookID} dir=${dirID}（ctime 重写前——若此后无「done」行=半搬态，重试自愈）`);
+    // progmark 随 ctime 一起换书（digestCopyAttrs 同款；不换则此后在它里面再摘抄仍归旧书）
+    const newMark = retargetProgmark(attrs?.[MarkKey], targetBookID);
     await siyuan.setBlockAttrs(digestDocID, {
         "custom-pdigest-ctime": newCtime,
         "custom-pdigest-index": `${targetBookID}#0000000000`,
+        ...(newMark ? { [MarkKey]: newMark } : {}),
     } as any);
     debugLog("matfeed", `moveToPool done doc=${digestDocID} book=${targetBookID}`);
     return 1;
@@ -680,9 +694,13 @@ export async function transferMaterialOut(docID: string): Promise<void> {
     // 脏值落未索引占位，不透传污染排序展示
     const idxRaw = String(attrs?.["custom-pdigest-index"] ?? "").split("#").at(-1) ?? "";
     const idxTail = /^\d{10}$/.test(idxRaw) ? idxRaw : "0000000000";
+    // progmark 跟着改成自指（retargetProgmark 注释：不改的话在转出后的摘抄里再摘一篇，
+    // 新摘抄又归回写作书=又成了素材，与这里「转出后不再是本书素材」的文案相反）
+    const newMark = retargetProgmark(attrs?.[MarkKey], docID);
     await siyuan.setBlockAttrs(docID, {
         "custom-pdigest-ctime": retargetCtime(raw, docID),
         "custom-pdigest-index": `${docID}#${idxTail}`,
+        ...(newMark ? { [MarkKey]: newMark } : {}),
     } as any);
     debugLog("matflow", `transferOut doc=${docID} → hub=${hubID}`, "progressive");
 }

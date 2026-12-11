@@ -3,10 +3,10 @@ import { NewLute, siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { ReviewKey, PdigestReviewKey, parseReview } from "./reviewQueue";
 import { applyReviewAction, schedSubmenuItems } from "./reviewMenu";
 import { events } from "../../sy-tomato-plugin/src/libs/Events";
-import { SingleTab } from "../../sy-tomato-plugin/src/libs/docUtils";
+import { PeekReturnReviewEvent, SingleTab } from "../../sy-tomato-plugin/src/libs/docUtils";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { DigestBuilder } from "./digestUtils";
-import { blockIconMenu, digestmenu, wholeDigestMenu, reviewSchedMenu, revisitRhythmMenu } from "../../sy-tomato-plugin/src/libs/stores";
+import { blockIconMenu, digestmenu, wholeDigestMenu, reviewSchedMenu, revisitRhythmMenu, windowOpenStyle } from "../../sy-tomato-plugin/src/libs/stores";
 import { winHotkey } from "../../sy-tomato-plugin/src/libs/winHotkey";
 import { verifyKeyProgressive, lastVerifyResult } from "../../sy-tomato-plugin/src/libs/user";
 import { kind, openDigestSubrank, show, toggleFreeFloat, digOpen, expanded, collapseFloatBar, freeFloatOff, cardHostProtyle, forceCardHostFloatBar, noteID, zIndexPlus } from "./ProgressiveBtn";
@@ -90,6 +90,12 @@ class DigestProgressiveBox {
             const di = await initDi(s, protyle, this.settings);
             const cm = cardModeFor(intent);
             if (cm) di.cardMode = cm;
+            // 瞄一眼从闪卡复习页签里发起时：1.5 秒后 OpenSyFile2 会切回复习页签，那一下不触发
+            // 编辑器的切换事件，摘抄文档的浮条不会自己收、会一直盖在复习界面上——挂一次性监听，
+            // 收到「已切回复习页签」就收。别的场景不发这个事件，监听留着也无害
+            if (windowOpenStyle.get() == "6") {
+                window.addEventListener(PeekReturnReviewEvent, () => show.set(false), { once: true });
+            }
             await di.digest(split);
         };
     }

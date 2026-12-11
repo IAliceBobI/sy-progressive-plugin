@@ -17,7 +17,7 @@ import { readingPointBox } from "../../sy-tomato-plugin/src/ReadingPointBox";
 import { progStorage } from "./ProgressiveStorage";
 import { ReviewKey, PdigestReviewKey, markQuestion, nextIntervalDays } from "./reviewQueue";
 import { notifyFleetChanged } from "./fleetNotify";
-import { PIECE_IDX_KEY, buildPieceIdx, piecePointFromMark, resolveDigestOrigin, validDigestMd, validDigestIdx } from "./originTrace";
+import { PIECE_IDX_KEY, buildPieceIdx, parsePieceIdx, piecePointFromMark, resolveDigestOrigin, validDigestMd, validDigestIdx } from "./originTrace";
 import { parseBookIDFromCtime } from "./progData";
 import { isDigestHostDoc } from "./progFloatState";
 import { bookCommentsFromRows, type BookCommentItem, type BookCommentRow } from "./digestComments";
@@ -99,9 +99,14 @@ export class DigestBuilder {
         if (fallbackID) this.anchorID = fallbackID;
 
         const { bookID: markBookID } = await getBookID(this.docID);
+        // 摘抄宿主发起（在摘抄里再摘抄）：归属只认宿主自己的 ctime。摘抄文档建档时也带
+        // progmark（防删护栏形态，与片标记同形），getBookID 会把它当片标记解析出「书」；
+        // 而换籍/转出历来只改 ctime，存量文档两者已经分叉——素材转出为摘抄后 progmark 仍指
+        // 写作书，在它里面再摘一篇又成了那本书的素材（群反馈 650189 2026-12-10，fc390 实测）
+        const hostBookID = isDigestHostDoc(this.ctime) ? parseBookIDFromCtime(this.ctime) : "";
         let refHit: { bookID: string; point: number } | null = null;
         let refRootBookID = "";
-        if (!markBookID) {
+        if (!markBookID && !hostBookID) {
             // □29 属性窗口兜底：片文档 IAL custom-progmark 走 createDocWithMd 两步后补，
             // 巨书出片后实测 24s+ 仍读不到 → 此处解析空、旧逻辑 fallback 片 id 会让摘抄
             // ctime 挂错归属（清单查空）。片内容块的 custom-progref（书原文块 id，随
@@ -135,7 +140,7 @@ export class DigestBuilder {
         // 归属判定链（mark → progref 反查/root 兜底 → □8 书态兜底 → 自指）收拢为纯函数，
         // 优先级语义与 inBook（含「书已删记录已清=转非书链路落总夹」）见 originTrace.resolveDigestOrigin
         const origin = resolveDigestOrigin({
-            markBookID: markBookID ?? "",
+            markBookID: hostBookID || markBookID || "",
             refHit,
             refRootBookID,
             docID: this.docID,
@@ -154,8 +159,12 @@ export class DigestBuilder {
         }
         // □16 片序号键：发起文档是片（IAL custom-progmark）时记下片序号，
         // digest 里 parent-id 锚的片删掉后按它重切同片（片=一次性餐具可领新的）；
-        // mark 同在两步属性窗口内读不到（□29）→ 反查所得 origin.point 兜底
-        this.piecePoint = piecePointFromMark(currentDocAttrs[MarkKey]) ?? origin.point;
+        // mark 同在两步属性窗口内读不到（□29）→ 反查所得 origin.point 兜底。
+        // 摘抄宿主发起：片序号取宿主自己记的出生片——宿主的 progmark 是建档毫秒不是片序号，
+        // 此前照取会写出假片序键、徽章误标「片摘」；宿主没记=反查所得
+        this.piecePoint = hostBookID
+            ? (parsePieceIdx(currentDocAttrs[PIECE_IDX_KEY])?.point ?? origin.point)
+            : (piecePointFromMark(currentDocAttrs[MarkKey]) ?? origin.point);
     }
 
     async saveCardMode() {

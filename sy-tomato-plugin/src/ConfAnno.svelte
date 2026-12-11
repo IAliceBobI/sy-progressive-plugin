@@ -8,6 +8,8 @@
         annoCollectAnchor,
         annoCollectColor,
         commentBoxAnnoBg,
+        commentBoxAnnoBelow,
+        commentBoxAnnoBlock,
         commentBoxAnnoCardOpacity,
         commentBoxAnnoDraftNotebook,
         commentBoxAnnoLeaderStyle,
@@ -28,7 +30,10 @@
     // 引线样式哪一档生效（没激活 Pro 时直线、虚线都算弧线），和画层用的是同一个函数；
     // 卡片不透明度的取值规矩（出界拉回、坏值用默认）也和画层共用
     import { CARD_OPACITY_MAX, CARD_OPACITY_MIN, cardOpacityOf, effectiveLeaderStyle, type LeaderStyle } from "./libs/annoLayer";
+    import { getAllEditor } from "siyuan";
     import { siyuan } from "./libs/siyuanApi";
+    import { convertAnnosToBlocks } from "./libs/annoBlockSync";
+    import { fetchCollectRows } from "./libs/annoCollect";
     import { CommentBox添加批注 } from "./CommentBox";
     import { tomatoI18n } from "./tomatoI18n";
     // 皇冠标签：没激活 Pro 时画在收费项旁边，点了弹解锁框
@@ -73,6 +78,39 @@
         hiddenMenuItems.set(nextHiddenKeys(menuHiddenKeys(), item.key, checked));
         if (checked) item.master?.set(true);
         menuManageTick++;
+    }
+
+    // 以前的批注转成块（批注存成文档里的块，2026-12-03 bear 定）：只转当前打开的这个文档，一条批注落一个块。
+    // 转完页面上「段落下面」「就近常显」画的那些自己就收了——块 id 记回记录的广播会触发批注重画
+    let converting = $state(false);
+    async function convertOldAnnos() {
+        if (converting) return;
+        const docID = currentDocID();
+        if (!docID) {
+            void siyuan.pushMsg(tomatoI18n.请先打开一个文档);
+            return;
+        }
+        converting = true;
+        try {
+            const n = await convertAnnosToBlocks(await fetchCollectRows("doc", docID));
+            void siyuan.pushMsg(n > 0 ? tomatoI18n.已转成块的批注数(n) : tomatoI18n.没有要转的批注);
+        } finally {
+            converting = false;
+        }
+    }
+    /** 当前打开的文档：激活窗口里可见的那个文档标题（标题元素身上带文档根块 id，Annotations.readonlyOf 同款定位；
+     *  反链面板、浮窗里的编辑器没有标题元素，不会误选）。设置面板盖在编辑器上面，编辑器还在。
+     *  2026-12-03 手测踩的坑：别拿「激活窗口里第一个 .protyle-wysiwyg」去编辑器列表里反查——它多半是标题下面
+     *  那块属性编辑区（.protyle-wysiwyg--attr），不在编辑器列表里，反查出来是空 */
+    function currentDocID(): string {
+        const title = [...document.querySelectorAll(".layout__wnd--active .protyle-title[data-node-id]")]
+            .find((t) => t.getClientRects().length > 0);
+        const byTitle = title?.getAttribute("data-node-id") ?? "";
+        if (byTitle) return byTitle;
+        const active = (document.querySelector(".layout__wnd--active .protyle-wysiwyg:not(.protyle-wysiwyg--attr)")
+            ?? document.querySelector(".protyle-wysiwyg:not(.protyle-wysiwyg--attr)")) as HTMLElement | null;
+        const protyle = active ? getAllEditor().find((e) => e?.protyle?.wysiwyg?.element === active)?.protyle : undefined;
+        return protyle?.block?.rootID ?? "";
     }
 </script>
 
@@ -163,15 +201,54 @@
             </div>
             <!-- 批注就近常显（2026-12-01，设计 docs/superpowers/specs/2026-12-01-anno-place-design.md「三」第 1 条）：
                  开着时每条批注是一张小卡片就近排在空白处、引线连回原文（libs/annoLayer.ts）。开关一改即时生效：
-                 annoLayer 自己订阅这个 store，不走结构性重载；手机端无效 -->
+                 annoLayer 自己订阅这个 store，不走结构性重载；手机端无效。
+                 和下面「显示在段落下面」二选一：开这个会关掉那个（两个都开会重复显示） -->
             <div>
                 <input
                     type="checkbox"
                     class="b3-switch"
                     checked={$commentBoxAnnoNearby}
-                    onchange={(e) => commentBoxAnnoNearby.write(e.currentTarget.checked)}
+                    onchange={(e) => {
+                        const on = e.currentTarget.checked;
+                        if (on) commentBoxAnnoBelow.write(false);
+                        commentBoxAnnoNearby.write(on);
+                    }}
                 />
                 {tomatoI18n.批注就近常显}
+            </div>
+            <!-- 批注显示在段落下面（纯文字，2026-12-03 bear 定）：开着时每个带批注的段落下面直接用文字显示它的批注，
+                 正文自动让位；掠过正文标记或批注行，两头互相亮（libs/annoInline.ts）。和就近常显二选一：开这个会
+                 关掉就近常显。开关一改即时生效：annoInline 自己订阅这个 store -->
+            <div>
+                <input
+                    type="checkbox"
+                    class="b3-switch"
+                    checked={$commentBoxAnnoBelow}
+                    onchange={(e) => {
+                        const on = e.currentTarget.checked;
+                        if (on) commentBoxAnnoNearby.write(false);
+                        commentBoxAnnoBelow.write(on);
+                    }}
+                />
+                {tomatoI18n.批注显示在段落下面}
+            </div>
+            <!-- 批注存成文档里的块（2026-12-03 bear 定）：开着时新建批注会在被批的段落后面落一个引述块——块是文档里的
+                 正经块，能被引用、能互相链接；块里改字记录跟着变，气泡里改块跟着变。关掉只是以后不落块，
+                 已经落了的块照旧是批注。和上面两个显示开关可以同时开（落了块的批注那两个不再画）。
+                 开关一改即时生效：新建批注时现读，不走结构性重载 -->
+            <div>
+                <input
+                    type="checkbox"
+                    class="b3-switch"
+                    checked={$commentBoxAnnoBlock}
+                    onchange={(e) => commentBoxAnnoBlock.write(e.currentTarget.checked)}
+                />
+                {tomatoI18n.批注存成文档里的块}
+            </div>
+            <div>
+                <button type="button" class="b3-button b3-button--outline" disabled={converting} onclick={convertOldAnnos}>
+                    {tomatoI18n.当前文档里以前的批注转成块}
+                </button>
             </div>
             {#if $commentBoxAnnoNearby}
                 <!-- 引线样式（Pro，2026-12-02 bear 定「改颜色、引线样式挂 Pro」）：弧线免费，直线、虚线置灰带皇冠，
