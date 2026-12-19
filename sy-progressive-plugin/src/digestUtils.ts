@@ -11,6 +11,9 @@ import { appendTailCard } from "./tailCardAppend";
 import { isMultiLineElement, SingleTab } from "../../sy-tomato-plugin/src/libs/docUtils";
 import { digestLanding, digestAddReadingpoint, digestGlobalSigle, windowOpenStyle } from "../../sy-tomato-plugin/src/libs/stores";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
+import { withV2 } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { queryCardsByDoc, removeCards, THREE_SWITCHES_ON } from "../../sy-tomato-plugin/src/libs/flashApi";
+import { syncCardMark } from "../../sy-tomato-plugin/src/libs/flashCardMark";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { getDailyPath } from "./FlashBox";
 import { readingPointBox } from "../../sy-tomato-plugin/src/ReadingPointBox";
@@ -224,8 +227,39 @@ export class DigestBuilder {
                 // 非书文本没有书夹，按总夹内 digest-源文档名 夹子树清卡（liulfb □4）
                 const dirID = await this.landingDirID();
                 if (dirID) {
-                    const cards = await siyuan.getTreeRiffCardsAll(dirID);
-                    await siyuan.removeRiffCards(cards.map(card => card.id));
+                    // 思源 3.9.0 新机制（v2-active）：按夹取全部卡（夹和子孙文档、带三开关——暂停的也清得掉），
+                    // 非空才撤。按夹取卡的旧接口在新机制下对摘抄夹恒回 0 张（只取夹这一篇自己的块、不含子文档），
+                    // 插件自己上一摘加的卡也一张撤不掉，「只留最新」实际成了「每摘必入卡」（对表实测）。
+                    // 3.8 及更早照原来两行原样走。两条路都回「被清卡的摘抄文档号」给下面的胶囊刷新用。
+                    // 新路抛错不退回老路，也不挡后面给新摘抄入卡（摘抄文档已经建好、打开了；老路这一步从来不会
+                    // 中断入卡）——记一笔日志接着走（03 修订 0-1）
+                    const cards = await withV2(
+                        async () => {
+                            try {
+                                const cs = await queryCardsByDoc(dirID, { children: true, ...THREE_SWITCHES_ON });
+                                if (cs.length) {
+                                    await removeCards(cs.map(c => c.cardID));
+                                    // 撤成才同步页面标记（撤卡抛错时卡没撤、标记也不动）。新接口撤卡不往前端推任何东西
+                                    // （kernel/api/flashcard.go:440-450 → kernel/model/flashcard_v2.go:1089-1101），官方前端也只在
+                                    // 制卡那条路同步标记（app/src/card/makeCard.ts:60-75）：不补的话，开着的旧摘抄上
+                                    // data-flashcard-source="true"、内核金条和官方角标会留到文档重渲染（升级前撤卡走事务，内核
+                                    // 当场推属性更新，金条立刻没）。老接口封装出口（siyuanApi.ts 的 removeRiffCards）、适配层
+                                    // unmakeByBlocks 撤成功都清，这里跟它们对齐。传的是被撤那几张卡的块号（篇内的段落卡也算）
+                                    syncCardMark(cs.map(c => c.blockID), false);
+                                }
+                                // 只回文档卡（摘抄文档自己是不是卡，才是胶囊要看的事；篇内的段落卡撤了不影响它）
+                                return cs.filter(c => c.blockID === c.rootID).map(c => ({ id: c.blockID }));
+                            } catch (e) {
+                                debugLog("prog.digest", `「只留最新」清旧卡没做成 dir=${dirID}: ${e}`, "progressive");
+                                return [];
+                            }
+                        },
+                        async () => {
+                            const cards = await siyuan.getTreeRiffCardsAll(dirID);
+                            await siyuan.removeRiffCards(cards.map(card => card.id));
+                            return cards;
+                        },
+                    );
                     // 清卡即时反映：被清卡的旧摘抄若开着，胶囊同步退「留档」（review P2-2）
                     cards.forEach(card => refreshDigestTagBadgeFor(card.id));
                 }

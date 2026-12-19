@@ -1,4 +1,4 @@
-import { Menu, Plugin, openTab, confirm, getFrontend, IProtyle, IEventBusMap, Protyle, Dialog } from "siyuan";
+import { Menu, Plugin, openTab, confirm, getFrontend, IProtyle, IEventBusMap, Protyle, Dialog, type App, type EventBus } from "siyuan";
 import "./index.scss";
 import { EventType, events } from "../../sy-tomato-plugin/src/libs/Events";
 import { closeTabByTitle, getActiveDocID, getActiveProtyle, getNotebookFirstOne, siyuan, } from "../../sy-tomato-plugin/src/libs/utils";
@@ -36,7 +36,7 @@ import { digestDueState } from "./fleet";
 import { addToReadingCurve, buildReadingCard, deferSkippedReadCard, disposeReadCurve, guardUndoReadCard, initReadCurveTriggers, removeFromReadingCurve, resolveReadMenuTarget, retirePieceCard, sweepReadCurve } from "./readCurve";
 import { openReadCardMenu } from "./readCardMenu";
 import { cadenceDays, cadenceOpts, plusDays, READCARD_KEY } from "./readCurveCore";
-import { disposeRevCardUI, revCardOnAppear } from "./readCurveCardUI";
+import { disposeRevCardUI, revCardOnAppear, revCardOnSurfaceChange } from "./readCurveCardUI";
 import { HtmlCBType } from "./constants";
 import { lockWithLease, type LockLeaseResult } from "./lockLease";
 import { leasedThenSweep } from "./flipSweep";
@@ -45,7 +45,7 @@ import { PIECE_IDX_KEY, resolveOriginTarget } from "./originTrace";
 import { OpenSyFile2 } from "../../sy-tomato-plugin/src/libs/docUtils";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
 import { dailyQuota, mobileSelectBtns, readCurveCadMaterial, readCurveMaterial, readCurveTakeover, pieceAutoCard } from "../../sy-tomato-plugin/src/libs/stores";
-import { addClickEvent, progressiveBtnFloating, yieldFloatbarForMenu, restoreFloatbarAfterMenu } from "./ProgressiveBtn";
+import { addClickEvent, progressiveBtnFloating, yieldFloatbarForMenu, restoreFloatbarAfterMenu, floatBarFollowReviewSurfaces, syncDigestTagOnReviewSurfaces, unmountDigestTagOnReviewSurfaces } from "./ProgressiveBtn";
 import { blockIconMenu, cardLanding, flashcardNotebook, piecesmenu, ProgressiveDueMenu, ProgressiveJumpMenu, ProgressiveStart2learn, storeNoteBox_selectedNotebook, windowOpenStyle } from "../../sy-tomato-plugin/src/libs/stores";
 import { getDailyCardDocID, getDailyPath } from "./FlashBox";
 import { getBookID } from "../../sy-tomato-plugin/src/libs/progressive";
@@ -65,7 +65,10 @@ import { get } from "svelte/store";
 import { fullfilContent, removePieceEmptyBlocks } from "./helper";
 import { collectDigestProgrefs, planDigestRefill } from "./digestRefillLogic";
 import { showDialog } from "../../sy-tomato-plugin/src/libs/DialogText";
-import { pressSkip, showCardAnswer } from "../../sy-tomato-plugin/src/libs/cardUtils";
+import { pressSkip, showCardAnswer, skipBeforeRemove, type SkipBeforeRemove } from "../../sy-tomato-plugin/src/libs/cardUtils";
+import { activeReviewSurface, listReviewSurfaces, onReviewSurfaceChange, onReviewSurfaceDomChange, type ReviewSurface } from "../../sy-tomato-plugin/src/libs/reviewSurface";
+import { isV2Active, preheatFlashMode, withV2 } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { buildDocQuery, cardIDToBlockID, type FlashQuery } from "../../sy-tomato-plugin/src/libs/flashApi";
 import { addSelectionMLButtons, disposeSelectionML, getSelectionML } from "../../sy-tomato-plugin/src/libs/selectionML";
 import { collectSelectedBlocks, resolveSeedRange } from "../../sy-tomato-plugin/src/libs/selection";
 import { getCursorElement } from "../../sy-tomato-plugin/src/libs/domUtils";
@@ -87,6 +90,243 @@ export const Progressive直接入槽 = winHotkey("⌥;", "直接入槽", "iconPr
  *  （入口仍显示；DueBell 0 条灰淡常驻同哲学）。纯函数，单测 dueMenuEntry.test 在档 */
 export function dueMenuLabel(n: number): string {
     return n > 0 ? `${tomatoI18n.到期复访} (${n})` : tomatoI18n.到期复访;
+}
+
+/** 片尾卡上四条删片链（删除并退出／换书／返回／下一片）开头共用：页面上有思源 3.9.0 的新复习界面就先把正看着的卡翻过去再删
+ *  （为什么见 cardUtils.skipBeforeRemove——编辑态下翻页那一步会让内核保存卡面，不能落在文档删了以后）；翻不过去记一条日志。
+ *  回 "legacy" = 不用先翻页，链里什么都不先做、尾巴照原来的顺序——删完再 showCardAnswer、pressSkip。两种局面：
+ *  页面上没有新界面的面（3.8 及更早）；或者露着的复习面停在收尾上（今天的卡都复习完了，上面没有卡、更没有开着的内嵌编辑器。
+ *  片尾卡的钮也会在普通编辑器里点，这时候复习面是不是收尾面跟这片没关系，不能因为它翻不过去就不删） */
+async function skipPieceCardBeforeDelete(noteID: string): Promise<SkipBeforeRemove> {
+    if (activeReviewSurface()?.complete) return "legacy";
+    const pre = await skipBeforeRemove();
+    if (pre === "blocked") debugLog("tailcard", `跳不过当前卡，片没删: ${noteID}`, "progressive");
+    if (pre === "skipped") await utils.sleep(400); // 等跳过落地再删：两个请求不撞同一个块存在性校验（同番茄的 skipThenRemoveCards）
+    return pre;
+}
+
+/** 片尾卡删片链共用：删的这一片要是书当前站着的目标片（书档里的 point 就是它的序号），先把书的位置挪到它的下一片，再删。
+ *  挪了回 true。为什么：巡查每一轮都按书的位置准备目标片——这一片的文档不在了就照索引重建、再给它建卡（readCurve.ts
+ *  computeTargets 非写作书那支的 createPiece）。删片链要是只删卡、删文档、不动书的位置，翻卡带出来的那一轮巡查（onV2SurfacesChanged，
+ *  800 毫秒防抖）就把刚删的这片换个块号建回来，还带一张今天到期的新卡（换人验收抓到：「删除并退出」以后第 1 片又回来了）。
+ *  挪到下一片＝这一篇翻篇：以后巡查准备的是下一片（今天名额没满就建出来、卡今天到期，满了明天——跟读完一片毕业以后一样），
+ *  删掉的这片不再回来。不往上一片退：上一片多半读完、文档也删了，位置退回去巡查会把上一片建回来，等于往回读。
+ *  只管非写作书：写作书的目标片是从现有槽片里挑的，没有「缺了就建」这一步。书没登记、拿不到书档，或者删的不是当前目标片
+ *  （回看旧片、提前建好的下一片）：不动书的位置，巡查本来就不会建它。
+ *  必须在删文档以前调：文档一删，随便哪个窗口一次翻卡的巡查都可能撞上来。 */
+async function leaveTargetPieceBeforeDelete(bookID: string, point: number): Promise<boolean> {
+    const info = progStorage.peekBookInfo(bookID);
+    if (!info || info.writing || (info.point ?? 0) !== point) return false;
+    await progStorage.gotoBlock(bookID, point + 1);
+    return true;
+}
+
+// ============ 思源 3.9.0 新复习界面：翻卡对账 + 撤回保护 ============
+// 升级前对账的触发是官方老复习界面的出场链（点卡出 click-editorcontent、宿主带 card__block 类）。3.9.0 的新界面卡面不是编辑器实例，
+// 这条触发永远不响；对账只剩加载时、定时器、改设置、编辑器里出片后这几路——在官方复习里读完一片要等下一轮定时巡查才记账、摘卡、
+// 给下一片建卡。所以改订内核的评分事件：flashcard-review-rating-completed（内核回包以后才发，鼠标点和键盘空格都发；评分被每日
+// 额度挡掉时不发）。只认 reviewMode 是 normal 的（预览、强化那些不算读完）。
+//
+// 评分以后不立刻对账，先开一段「撤销保护窗」（RATING_UNDO_HOLD_MS）：新界面的「撤销」是真撤销（内核把这次评分记录撤掉、lastReview
+// 回到评分前），而且只能撤最后那一次评分。对账会改这张卡的到期（曲线族）或者把它摘掉（分片族）——内核一看这张评分之后实体被人改过，
+// 撤销就被拒、用户看到红字。所以评分后先等一等：这段时间里撤销照常能用，撤销了这张卡就回到没评分的样子，重评只算它自己那一轮。
+// 等到点再巡查，连着评分就一直往后顺延（每次评分重新计时），会话结束（或者复习面没了——直接关页签不一定发会话结束的事件）立刻巡查。
+// 代价：评分后的对账最多晚这么久（分片卡「评分→摘卡→下一片卡出来」的连续读流跟着晚），保护窗里别的触发点（30 分钟定时巡查、
+// 加载、改设置）要是撞上来，照样对账，那一张卡的撤销会被内核拒——概率很小，记在这儿。
+// 3.8 及更早的老界面不发这个事件，保护窗永远不开，行为不变。
+
+/** 评分以后等多久再对账（毫秒）。取值是权衡：越长越接近升级前「撤销不限时」，可是分片卡连续读流「下一片卡出来」也跟着晚这么多 */
+export const RATING_UNDO_HOLD_MS = 5_000;
+/** 「面变了」兜底触发的防抖：翻页连着报几次「面变了」，等它报完再巡查 */
+const FLIP_SWEEP_DEBOUNCE_MS = 800;
+
+interface UndoHold {
+    cardID: string;
+    timer: ReturnType<typeof setTimeout> | null;
+}
+/** 开着的保护窗，按会话号各记一扇（会话号空串的记在同一个键下）。内核的撤销钮是每个会话各自一个、只撤那个会话最后一次评分，
+ *  所以一个会话只要记一张卡；同时开着两个复习面（页签加浮窗）各评各的，各是各的窗，互不覆盖。
+ *  巡查是全量的（没法只跳过某几张卡），所以只要有任何一扇窗开着就不巡查——等最后一扇窗到点 */
+const undoHolds = new Map<string, UndoHold>();
+let flipSweepTimer: ReturnType<typeof setTimeout> | null = null;
+/** 每个复习面上一次见到的卡（会话根 → 块号），给「面变了」兜底触发用 */
+const lastCardOnSurface = new Map<HTMLElement, string>();
+
+/** 评分成功：给这个会话开（或顺延）撤销保护窗，到点巡查。cardID 用来认「撤销的是不是保护着的这张卡」，sessionID 用来认是哪个会话 */
+export function holdSweepForUndo(cardID: string, sessionID: string): void {
+    const key = sessionID || "";
+    const old = undoHolds.get(key);
+    if (old?.timer) clearTimeout(old.timer);
+    const hold: UndoHold = { cardID, timer: null };
+    hold.timer = setTimeout(() => expireUndoHold(key, hold), RATING_UNDO_HOLD_MS);
+    undoHolds.set(key, hold);
+}
+
+/** 一个会话的保护窗到点：关掉它；这是最后一扇窗才巡查（巡查是全量的，别的窗还开着就巡，会把那些窗里的卡提前对账） */
+function expireUndoHold(key: string, hold: UndoHold): void {
+    if (undoHolds.get(key) !== hold) return;   // 中间又评过一次、计时被换掉了：这一轮不作数
+    undoHolds.delete(key);
+    if (undoHolds.size === 0) void sweepReadCurve("cardflip");
+}
+
+export function hasUndoHold(): boolean {
+    return undoHolds.size > 0;
+}
+
+/** 保护窗里的那张卡是不是它（所有会话的窗都看） */
+export function undoHoldHasCard(cardID: string): boolean {
+    for (const hold of undoHolds.values()) if (hold.cardID === cardID) return true;
+    return false;
+}
+
+/** 某个会话的保护窗里保护着的是不是这张卡。sessionID 是空的（撤销事件里没带）就只比卡号。回 [会话号的键, 窗]；不是回 null */
+function undoHoldOf(cardID: string, sessionID: string): [string, UndoHold] | null {
+    if (sessionID) {
+        const hold = undoHolds.get(sessionID);
+        return hold?.cardID === cardID ? [sessionID, hold] : null;
+    }
+    for (const [key, hold] of undoHolds) if (hold.cardID === cardID) return [key, hold];
+    return null;
+}
+
+/** 关掉一个会话的保护窗（会话结束了、撤销了、面没了）。最后一扇窗也关了才立刻巡查；还有别的会话的窗开着就等它们到点 */
+export function releaseUndoHoldOfSession(sessionID: string): void {
+    const key = sessionID || "";
+    const hold = undoHolds.get(key);
+    if (!hold) return;
+    if (hold.timer) clearTimeout(hold.timer);
+    undoHolds.delete(key);
+    if (undoHolds.size === 0) void sweepReadCurve("cardflip");
+}
+
+/** 所有保护窗关掉；开着过就立刻巡查一次（sweepNow=false 只关不巡查，卸载插件用） */
+export function releaseUndoHold(sweepNow = true): void {
+    const had = undoHolds.size > 0;
+    for (const hold of undoHolds.values()) if (hold.timer) clearTimeout(hold.timer);
+    undoHolds.clear();
+    if (had && sweepNow) void sweepReadCurve("cardflip");
+}
+
+/** 插件卸载：计时器清掉（不然卸载以后还会去巡查） */
+export function disposeUndoHold(): void {
+    releaseUndoHold(false);
+    if (flipSweepTimer) { clearTimeout(flipSweepTimer); flipSweepTimer = null; }
+    lastCardOnSurface.clear();
+}
+
+function scheduleFlipSweep(): void {
+    if (hasUndoHold()) return;   // 保护窗开着：到点它自己巡查，这儿不抢
+    if (flipSweepTimer) return;
+    flipSweepTimer = setTimeout(() => {
+        flipSweepTimer = null;
+        if (!hasUndoHold()) void sweepReadCurve("cardflip");
+    }, FLIP_SWEEP_DEBOUNCE_MS);
+}
+
+/** 内核报「评分成功」（Progressive.onload 订的）。回调开头先等模式：新复习界面只在 v2-active 下有 */
+async function onV2RatingCompleted(cardID: string, sessionID: string): Promise<void> {
+    if (!(await isV2Active())) return;
+    holdSweepForUndo(cardID, sessionID);
+}
+
+/** 内核报「撤销了上一次评分」。reviewMode 不是 normal 的不管。
+ *  分两种局面：
+ *  · 那个会话的保护窗还开着、撤的就是保护着的这张卡——插件还没对过它的账，内核已经把评分整个撤回去了，这张卡回到没评分的样子；
+ *    重评只算它自己那一轮，不用加保护窗（加了反而坏事：guardUndoReadCard 会把水位线推到 5 分钟以后，撤销后紧接着的重评
+ *    被判成「不是真评分」，这一轮就丢了）。这时候把那个会话的窗关掉（别的会话的窗不动），最后一扇窗也关了才立刻巡查。
+ *    按会话号比、不只比卡号：同时开着两个复习面时，另一个会话的窗里可能是别的卡，不能因为这个会话没窗就当成「对过账了」。
+ *  · 那个会话没有保护窗了（到点对过账了，或者这次评分的事件没接到）——照设计加保护窗（guardUndoReadCard：水位线推到
+ *    5 分钟以后，撤销后重评不再多算一轮，只算一轮）。卡号换块号走接口层 cardIDToBlockID。 */
+async function onV2Undone(detail: { cardID?: string; sessionID?: unknown; reviewMode?: string }): Promise<void> {
+    if (detail?.reviewMode !== "normal" || !detail?.cardID) return;
+    if (!(await isV2Active())) return;
+    const held = undoHoldOf(detail.cardID, typeof detail.sessionID === "string" ? detail.sessionID : "");
+    if (held) {
+        releaseUndoHoldOfSession(held[0]);
+        return;
+    }
+    try {
+        const blockID = (await cardIDToBlockID([detail.cardID])).get(detail.cardID) ?? "";
+        if (blockID) await guardUndoReadCard(blockID);
+    } catch (error) {
+        debugLog("readcurve", `撤销后加保护窗失败 card=${detail.cardID}: ${error}`, "progressive");
+    }
+}
+
+/** 「面变了」的兜底：露着的面上当前卡换了、而这会儿没有保护窗（评分事件没接到，或者是跳过、撤销这类不评分的翻页）——
+ *  防抖以后巡查一次。保护窗开着的时候不动（到点它自己巡查）。面没了的那个会话如果正开着保护窗，也关掉（直接关页签不一定发会话结束的事件） */
+async function onV2SurfacesChanged(changed: ReviewSurface[]): Promise<void> {
+    if (!(await isV2Active())) return;
+    for (const s of changed ?? []) {
+        if (!s?.session) continue;
+        if (s.gone || !s.session.isConnected) {
+            lastCardOnSurface.delete(s.session);
+            if (s.sessionID) releaseUndoHoldOfSession(s.sessionID);
+            continue;
+        }
+        if (!s.visible) continue;
+        // 翻页的空档（面上没有当前卡）直接走，不动它记着的上一张卡：内核翻页是先删后设面根上的定位属性（app/src/card/flashcardV2Session.ts，
+        // 空档几毫秒到十几毫秒），空档跨一帧的时候跟踪器会单独报一次「面上没有当前卡」——这一下要是把记的卡清成空串，
+        // 新卡出来就被当成「头一回见到这个面」，这次翻页的对账就丢了（跳过这类不评分的翻页只靠它）
+        if (!s.blockID) continue;
+        const last = lastCardOnSurface.get(s.session);
+        lastCardOnSurface.set(s.session, s.blockID);
+        // 头一回见到这个面、卡没换：都不触发
+        if (!last || last === s.blockID) continue;
+        scheduleFlipSweep();
+    }
+}
+
+/** 思源 3.9.0 开复习页签时交给 openTab 的查询式「整包」：{version, root}（app/src/card/flashcardV2Query.ts:12-15 的 IFlashcardQueryAST）。
+ *  接口层的 buildDocQuery 回的只是里面的条件节点（root 那一层），发内核以前都要包成这样——内核先验 version，不是 1 就报
+ *  unsupported flashcard query version（kernel/flashcard/query.go:128-130），条件写对了也白搭（换人验收抓到：整夹一键复习开出空页签） */
+interface FlashQueryAst {
+    version: number;
+    root: FlashQuery;
+}
+
+/** 思源 3.9.0：带查询式开复习页签（整夹附属卡）。openTab 的 card 在 3.9.0 多了 query 字段——siyuan 包的类型声明里没有，
+ *  app/src/plugin/API.ts 的 card 分支读它，type 是 all 时原样交给内核（app/src/card/flashcardTab.ts:58-60）；照番茄 CardBox.ts 的
+ *  IFlashcardTabOptionsV2 办法在这里做一个窄类型，不改 types/siyuan.d.ts */
+function openBookCardsTab(app: App, card: { type: "all"; title: string; query: FlashQueryAst }): void {
+    openTab({ app, card });
+}
+
+/** 把思源 3.9.0 新复习界面上渐进要做的几件事接到一条插件事件总线上（Progressive.onload 调，传渐进自己的总线）。
+ *  回调都挂在这条总线上：插件卸载、重载时思源把总线销毁，回调自动失效，不用谁记得退订。
+ *  3.8 及更早内核不发这些事件、页面上也没有新复习面，接上去等于没接 */
+export function wireV2ReviewMounts(eventBus: EventBus): void {
+    // 新复习界面不发 click-flashcard-action（onload 里那条老界面的监听在新界面上是哑的），两边不会同时来，不用判版本：
+    // ① 翻卡对账＋撤回保护——订内核的三个复习事件，为什么这么写见文件前面「翻卡对账 + 撤回保护」那段。
+    //    这三个事件的 detail 都带 sessionID（读内核源码 app/src/card/flashcardV2Session.ts），类型包里没写这个字段，这里按带它的形状读
+    eventBus.on("flashcard-review-rating-completed", ({ detail }) => {
+        const d = detail as { cardID?: string; sessionID?: unknown; reviewMode?: string };
+        if (d?.reviewMode !== "normal" || !d.cardID) return;
+        void onV2RatingCompleted(d.cardID, typeof d.sessionID === "string" ? d.sessionID : "");
+    });
+    eventBus.on("flashcard-review-undone", ({ detail }) => { void onV2Undone(detail); });
+    eventBus.on("flashcard-review-session-ended", ({ detail }) => {
+        const sessionID = (detail as { sessionID?: unknown })?.sessionID;
+        if (typeof sessionID === "string" && sessionID) releaseUndoHoldOfSession(sessionID);
+    });
+    // ② 「面变了」：挂在渐进自己的事件总线上（总线销毁即失效，不用退订）。回调里三件事——
+    //    浮条：露着复习面的时候后台文档的浮条不出场（只看 DOM，同步做，面一露出来就得马上收）；
+    //    摘抄卡面上的胶囊、阅读卡换皮：各面各管各的，开头自己等模式。
+    onReviewSurfaceChange(eventBus, (changed) => {
+        floatBarFollowReviewSurfaces(listReviewSurfaces());
+        void syncDigestTagOnReviewSurfaces(changed);
+        void revCardOnSurfaceChange(changed);
+        void onV2SurfacesChanged(changed);
+    });
+    // 面里的内容动了、面没变（内核重绘了卡面）：只把被拿掉的注入物补回来
+    onReviewSurfaceDomChange(eventBus, (changed) => {
+        void syncDigestTagOnReviewSurfaces(changed, true);
+        void revCardOnSurfaceChange(changed, true);
+    });
+    // 插件重载的时候页面上可能早就开着复习面、停在一张卡上，之后要等下一次翻卡才会再报「面变了」
+    // （复习面跟踪器挂在 window 上，重载不重置）——装好订阅先照现在的面对一遍
+    void syncDigestTagOnReviewSurfaces(listReviewSurfaces());
+    void revCardOnSurfaceChange(listReviewSurfaces());
 }
 
 class Progressive {
@@ -114,6 +354,8 @@ class Progressive {
         this.observer = null;
         disposeReadCurve();
         disposeRevCardUI();
+        disposeUndoHold();
+        unmountDigestTagOnReviewSurfaces();
         // 件4：批量整理摘抄 Dialog 热重载善后（destroy→destroyCallback 闭包拆本代组件树）
         this.batchPoolDialog?.destroy();
         this.batchPoolDialog = null;
@@ -122,6 +364,9 @@ class Progressive {
     }
 
     async onload(plugin: Plugin, settings: TomatoSettings) {
+        // 预热模式探针（01 的 1.4「预热」，设计点给这个模块的活）：下面有同步读 peekFlashMode() 的地方，探针早一点发出去，
+        // 用户头一回用就是准的。失败它自己吞掉、走老路，不影响装载（番茄 CardBox.onload 同一句）
+        void preheatFlashMode();
         this.plugin = plugin;
         this.settings = settings;
 
@@ -210,6 +455,9 @@ class Progressive {
             if (detail?.type === "-3" && id) void deferSkippedReadCard(id);
             if (detail?.type === "-2" && id) void guardUndoReadCard(id);
         });
+        // 思源 3.9.0 的新复习界面：对账、撤回保护、复习面变了要做的几件事（翻卡对账＋撤回保护、浮条、胶囊、换皮）——
+        // 都接在渐进自己的事件总线上，见 wireV2ReviewMounts。老界面（click-flashcard-action）那条监听在上面，两边不会同时来
+        wireV2ReviewMounts(this.plugin.eventBus);
         this.plugin.eventBus.on("open-menu-content", ({ detail }) => {
             const menu = detail.menu;
             if (piecesmenu.get()) {
@@ -337,7 +585,12 @@ class Progressive {
         // takeover 关闭顺手撤复习界面注入物（review P2-7）；接线在本侧静态 import
         // 两模块——readCurve.ts 若动态 import CardUI 会重排 CJS 打包图致 svelte
         // internal 循环初始化崩（EFFECT_TRANSPARENT of undefined，插件 run 不加载）
-        readCurveTakeover.subscribe(v => { if (!v) disposeRevCardUI(); });
+        // 思源 3.9.0：接管开着（加载时这个订阅会立刻回调一次，接管后来才打开也是它）就照现在的复习面对一遍换皮——
+        // 页面上已经开着的面不会再报「面变了」，不补这一下要等下一次翻卡
+        readCurveTakeover.subscribe(v => {
+            if (!v) { disposeRevCardUI(); return; }
+            void revCardOnSurfaceChange(listReviewSurfaces());
+        });
         // 互转通道命令位（1530 期3 预留：window 挂点供 e2e/外挂脚本，无 UI；
         // reload 重挂容忍重注册〔window.eval 无模块缓存，挂点整对象重赋值〕）
         (window as any).__progReadCurve = {
@@ -1426,17 +1679,25 @@ class Progressive {
                         await siyuan.pushMsg(tomatoI18n.片下有子文档不可删, 3000);
                         return;
                     }
+                    // 新复习界面上先把当前卡翻过去，翻不过去（卡面开着内嵌编辑器退不出去）就不删
+                    const pre = await skipPieceCardBeforeDelete(noteID);
+                    if (pre === "blocked") return;
+                    // 这条链自己不挪书的位置：删的是当前目标片就先挪过它，不然巡查把这片建回来
+                    await leaveTargetPieceBeforeDelete(bookID, point);
                     await siyuan.removeRiffCards([noteID]);
                     siyuan.removeDocByID(noteID);
-                    showCardAnswer();
-                    pressSkip()
+                    if (pre === "legacy") { // 3.8 及更早的老界面：照原来的顺序，删完再翻页（新界面前面已经翻过了）
+                        showCardAnswer();
+                        pressSkip()
+                    }
                 });
                 break;
             // delswap □1（650189 鸟反馈）：删本片+滚筒轮转下一本书（deleteAndExit 停在原地
             // 的换书版）。不中满闸——同 deleteAndExit 口径：不出片不记账不在闸面，下一本
             // 书的账由它自己的出片链走。这正是「本书今日满额时也可用」的要点：满额时
             // 「下一片」被 progpush □1 硬闸拦停，本动作给「不保留已读片」的用户一个出口
-            // （片删掉锚无回推目标，次日不会重推这篇无价值分片）。换书段照抄 nextBook 链。
+            // （片删掉锚无回推目标，次日不会重推这篇无价值分片——前提是删的是当前目标片时先把书的位置挪过它，
+            // 不然巡查照位置把这片建回来，见 leaveTargetPieceBeforeDelete）。换书段照抄 nextBook 链。
             case HtmlCBType.deleteAndSwap:
                 confirm("⚠️", tomatoI18n.删片换书确认, async () => {
                     // □2 子文档守卫（同 deleteAndExit）
@@ -1444,10 +1705,15 @@ class Progressive {
                         await siyuan.pushMsg(tomatoI18n.片下有子文档不可删, 3000);
                         return;
                     }
+                    // 新复习界面上先把当前卡翻过去，翻不过去就不删（同 deleteAndExit）
+                    const pre = await skipPieceCardBeforeDelete(noteID);
+                    if (pre === "blocked") return;
+                    // 同 deleteAndExit：删的是当前目标片就先把书的位置挪过它（换到别的书了，这本书的位置也不能指着一片已删的）
+                    await leaveTargetPieceBeforeDelete(bookID, point);
                     await siyuan.removeRiffCards([noteID]);
                     siyuan.removeDocByID(noteID);
                     const r = await leasedThenSweep(() => this.startToLearnLeased());
-                    if (r === "done") {
+                    if (r === "done" && pre === "legacy") { // 3.8 及更早的老界面：删完再翻页（新界面前面已经翻过了）
                         showCardAnswer();
                         pressSkip()
                     }
@@ -1460,14 +1726,21 @@ class Progressive {
                         await siyuan.pushMsg(tomatoI18n.片下有子文档不可删, 3000);
                         return;
                     }
+                    const pre = await skipPieceCardBeforeDelete(noteID);
+                    if (pre === "blocked") return;
                     await siyuan.removeRiffCards([noteID]);
-                    await progStorage.gotoBlock(bookID, point - 1);
+                    // 回上一片本来就把书的位置挪开了。只有「第一片就是当前目标片」没有上一片可回（gotoBlock 负数不动）：
+                    // 留在原位的话下面出片出的还是这片、删完巡查再把它建回来——往前挪到下一片
+                    const wentForward = point <= 0 && await leaveTargetPieceBeforeDelete(bookID, point);
+                    if (!wentForward) await progStorage.gotoBlock(bookID, point - 1);
                     const r = await leasedThenSweep(() => this.startToLearnLeased(bookID));
                     siyuan.removeDocByID(noteID);
                     if (r === "done") {
                         this.closePeices(bookID);
-                        showCardAnswer();
-                        pressSkip()
+                        if (pre === "legacy") { // 3.8 及更早的老界面：删完再翻页（新界面前面已经翻过了）
+                            showCardAnswer();
+                            pressSkip()
+                        }
                     }
                 });
                 break;
@@ -1483,6 +1756,9 @@ class Progressive {
                     await siyuan.pushMsg(tomatoI18n.片下有子文档不可删, 3000);
                     break;
                 }
+                // 新复习界面上先把当前卡翻过去，翻不过去就不删（同 deleteAndExit）
+                const pre = await skipPieceCardBeforeDelete(noteID);
+                if (pre === "blocked") break;
                 // v5「读完即删」：分片是一次性餐具（原文档还在、误删可重分片），主循环高频动作不再 confirm
                 await siyuan.removeRiffCards([noteID]);
                 await progStorage.gotoBlock(bookID, point + 1);
@@ -1492,8 +1768,10 @@ class Progressive {
                 siyuan.removeDocByID(noteID);
                 if (r === "done") {
                     this.closePeices(bookID);
-                    showCardAnswer();
-                    pressSkip()
+                    if (pre === "legacy") { // 3.8 及更早的老界面：删完再翻页（新界面前面已经翻过了）
+                        showCardAnswer();
+                        pressSkip()
+                    }
                 }
                 break;
             }
@@ -1698,14 +1976,24 @@ class Progressive {
     }
 
     /** 附属卡（三态公共组）：doc deck 挂 digest-书名 夹。bookcards □2 起为清单浮层
-     *  的兜底快道（整夹一键复习钮）——原直开行为平移于此 */
+     *  的兜底快道（整夹一键复习钮）——原直开行为平移于此。
+     *  思源 3.9.0（新机制 v2-active）：openTab 的 card 写 type:"doc" 变成「只复习这一篇」（升级前是按文档子树取卡），
+     *  摘抄都放在夹下面的各篇摘抄文档里、夹这一篇自己没有卡，这么开会带不出附属卡。改成 type:"all" 加一个查询式：
+     *  先圈出整夹的卡再开会话。查询式是整包 {version: 1, root: 条件}，条件节点用接口层的 buildDocQuery（它只回条件，
+     *  path contains "/夹文档ID"）——光传条件节点内核不认，开会话报 unsupported flashcard query version。type 必须写 "all"
+     *  （内核只在 all 时原样用传进去的 query）、值里写完整的夹文档 ID。标题带上书名——开出来的页签范围字样是整库的样子，靠它认。
+     *  3.8 及更早、3.9.0 上迁移没到 Active 的：openTab 不认 query（type 写 all 会开成整库），照旧 type:"doc" */
     async openBookCards(bookID: string) {
         const dirID = await this.findDigestDir(bookID);
         if (!dirID) {
             await siyuan.pushMsg(tomatoI18n.本书还没有摘抄);
             return;
         }
-        openTab({ app: this.plugin.app, card: { type: "doc", id: dirID } });
+        const bookName = progStorage.peekBookInfo(bookID)?.bookName ?? "";
+        await withV2(
+            async () => openBookCardsTab(this.plugin.app, { type: "all", title: bookName, query: { version: 1, root: buildDocQuery(dirID, true) } }),
+            async () => { openTab({ app: this.plugin.app, card: { type: "doc", id: dirID } }); },
+        );
     }
 
     /** bookcards □2：单篇摘抄复习（清单行点击）——openTab card doc 换 id 即单篇，

@@ -16,6 +16,8 @@ import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { lastVerifyResult } from "../../sy-tomato-plugin/src/libs/user";
 import { winHotkey } from "../../sy-tomato-plugin/src/libs/winHotkey";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
+import { withV2 } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { queryCardsByDoc, THREE_SWITCHES_ON } from "../../sy-tomato-plugin/src/libs/flashApi";
 import { isSplittableInPlace, splitInPlaceSentences, stripBlockIAL } from "./splitInPlaceCore";
 import { progStorage } from "./ProgressiveStorage";
 import { invalidateRevTrace } from "./revTrace";
@@ -33,11 +35,20 @@ export const split就地断句 = winHotkey("⌥=", "就地断句", "iconSplitTB"
 /** 护卡拦截（0914 □5 拍板「放开+护卡」）：分片内块可能被制成附属卡——就地拆=删旧块
  *  断卡链。探测通道=getTreeRiffCardsAll（卡 id=块 id；rootID 过滤限本片树，防池夹里
  *  子文档的卡误伤）。失败降级空集：探测通道不可用时不拦不误拦（探测恒败属部署级异常，
- *  由 e2e/dev 验证兜住，不在用户路径上弹警告噪音）。 */
-async function cardBoundIDs(docID: string): Promise<Set<string>> {
+ *  由 e2e/dev 验证兜住，不在用户路径上弹警告噪音）。
+ *  思源 3.9.0 新机制（v2-active）走新接口 queryCardsByDoc：官方界面做的卡、新接口制的卡
+ *  旧接口按块查不到（对表实测：这两种卡护不住，段落被拆、卡成了孤儿）；新接口只查本篇
+ *  （和老路的 rootID 过滤同口径，不带子文档）、带三开关（暂停、搁置中的卡也是卡，拆了照样断卡链）。
+ *  3.8 及更早照原来那段原样走（设计 02 的 71 行）。导出只为单测。 */
+export async function cardBoundIDs(docID: string): Promise<Set<string>> {
     try {
-        const cards = await siyuan.getTreeRiffCardsAll(docID);
-        return new Set((cards ?? []).filter((c: any) => c.rootID === docID).map((c: any) => c.id));
+        return await withV2(
+            async () => new Set((await queryCardsByDoc(docID, THREE_SWITCHES_ON)).map(c => c.blockID)),
+            async () => {
+                const cards = await siyuan.getTreeRiffCardsAll(docID);
+                return new Set((cards ?? []).filter((c: any) => c.rootID === docID).map((c: any) => c.id));
+            },
+        );
     } catch {
         return new Set();
     }

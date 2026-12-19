@@ -4,6 +4,7 @@
 // + 卡组一次查询；独立 60s TTL 缓存（refMap 同模式）——出场链五事件高频重挂胶囊不重查。
 // setReview 动作后 invalidateDigestBadge 即时失效（完成/推迟/移除跳下轮）。
 import { siyuan } from "../../sy-tomato-plugin/src/libs/utils";
+import { isCardBlockData } from "../../sy-tomato-plugin/src/libs/flashCardMark";
 import { ReviewKey, PdigestReviewKey } from "./reviewQueue";
 import type { DigestBadgeInput } from "./digestBadge";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
@@ -21,21 +22,15 @@ export function invalidateDigestBadge(docID: string) {
 /** 摘抄文档已入卡的块 ID set（09-13 群反馈 650189 盲区根治：数据源换块自身卡归属）：
  *  旧口径=主力 digest 夹子树卡集合（findDocByIal+getTreeRiffCardsAll），非书摘抄
  *  （札记匣/free 夹锚）与浮条逐次改向双夹（digestdiru/h）都不在主力夹子树 → 恒误显
- *  「留档」。新口径=getRiffCardsByBlockIDs 直查这批块各自的卡归属，落点无关，且查
- *  riff 库不过 SQL attributes（写后立读旧值回填坑免疫）。查询异常 → 空 set 静默降级
- *  （四态退三态，不崩列表）。 */
+ *  「留档」。新口径=按块问内核「哪些块是卡」，落点无关，且查 riff 库不过 SQL attributes
+ *  （写后立读旧值回填坑免疫）。查询异常 → 空 set 静默降级（四态退三态，不崩列表）。
+ *  闪卡 3.9.0 适配：问内核这一句换成 isCardBlockData（flashCardMark.ts），它自己判模式——
+ *  新机制下走 /api/flashcard/getSourceBlockIDs，3.8 及更早还是老接口 getRiffCardsByBlockIDs
+ *  取 riffCardID 非空的块，和升级前这一句是同一个接口、同一个口径，所以不用在调用处分流。 */
 export async function cardIDSetOf(ids: string[]): Promise<Set<string>> {
     if (ids.length === 0) return new Set();
     try {
-        const byBlock = await siyuan.getRiffCardsByBlockIDs(ids);
-        // 内核对无卡块补占位条目（Block{ID, Content}，riffCardID 零值 ""——kernel
-        // flashcard.go GetFlashcardsByBlockIDs），keys() 全量污染恒 true；须按
-        // riffCardID 过滤（readCurve.ts .some(s => s.riffCard) 同款判别式）
-        return new Set(
-            [...byBlock.entries()]
-                .filter(([, cards]) => cards.some(c => !!c.riffCardID))
-                .map(([id]) => id),
-        );
+        return await isCardBlockData(ids);
     } catch {
         return new Set();
     }

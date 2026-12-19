@@ -116,19 +116,58 @@ export async function markDigests(protyle: any, bookID: string, force = false) {
         const ref = div.getAttribute(RefIDKey) ?? div.getAttribute("data-node-id");
         const digestIDs = ref ? refMap.get(ref) : undefined;
         if (!digestIDs?.length) return;
-        const span = document.createElement("span");
-        span.className = MARK_CLASS;
-        span.setAttribute("data-digest-ids", digestIDs.join(","));
-        span.setAttribute("contenteditable", "false");
-        span.addEventListener("click", (ev) => {
-            ev.stopPropagation();
-            ev.preventDefault();
-            if (!pluginRef) return;
-            const jump = digestJumpOf(digestIDs);
-            if (jump) OpenSyFile2(pluginRef, jump);
-            else openDigestListMenu(ev, digestIDs);
-        });
-        div.insertBefore(span, div.firstChild);
+        div.insertBefore(digestMarkSpan(digestIDs), div.firstChild);
+    });
+}
+
+/** 痕迹节点：空的 span、永不带文字（文件头注的硬约束）。点一下跳摘抄——只有一条直跳，多条弹列表 */
+function digestMarkSpan(digestIDs: string[]): HTMLSpanElement {
+    const span = document.createElement("span");
+    span.className = MARK_CLASS;
+    span.setAttribute("data-digest-ids", digestIDs.join(","));
+    span.setAttribute("contenteditable", "false");
+    span.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        ev.preventDefault();
+        if (!pluginRef) return;
+        const jump = digestJumpOf(digestIDs);
+        if (jump) OpenSyFile2(pluginRef, jump);
+        else openDigestListMenu(ev, digestIDs);
+    });
+    return span;
+}
+
+/** 块 div 自己名下的痕迹节点（只认直接子级，嵌在里面的块各算各的）；没有回 null */
+function digestMarkOf(div: HTMLElement): HTMLElement | null {
+    for (const child of div.children) {
+        if (child.classList.contains(MARK_CLASS)) return child as HTMLElement;
+    }
+    return null;
+}
+
+/**
+ * 在一段 DOM 里「补」摘抄痕迹（思源 3.9.0 新复习界面的卡面用，ProgressiveBtn 的复习面同步调）。哪个块该挂、挂哪几条摘抄，
+ * 跟 markDigests 一个字不差（块的 custom-progref，没有就用块号，查同一本书的 refMap，同一份缓存）。区别在「缺了才补」：
+ * 已经挂着的痕迹（摘抄清单也一样）一个节点都不碰，多出来的（这块已经不算摘抄了）才摘。为什么不清了重挂——复习面跟踪器
+ * 盯着面里的增删，插件往面里动一下节点它就再报一轮「面里的内容动了」；这儿要是每轮都清了重挂，就成了「挂→报→重挂→报」
+ * 的死循环。markDigests 的调用方都是编辑器出场事件驱动，照旧清了重挂。
+ * stillValid：问完内核以后再看一眼这张卡还在不在面上，不在就不挂（翻页翻得快的时候，迟到的那份别挂到下一张卡上）。
+ */
+export async function ensureDigestMarks(welement: HTMLElement | null | undefined, bookID: string, stillValid?: () => boolean): Promise<void> {
+    if (!welement || !bookID) return;
+    const refMap = await refMapOf(bookID);
+    if (stillValid && !stillValid()) return;
+    welement.querySelectorAll<HTMLElement>(`div[data-node-id]`).forEach((div) => {
+        const ref = div.getAttribute(RefIDKey) ?? div.getAttribute("data-node-id");
+        const digestIDs = ref ? refMap.get(ref) : undefined;
+        const existing = digestMarkOf(div);
+        if (!digestIDs?.length) {
+            existing?.remove();
+            return;
+        }
+        if (existing?.getAttribute("data-digest-ids") === digestIDs.join(",")) return;
+        existing?.remove();
+        div.insertBefore(digestMarkSpan(digestIDs), div.firstChild);
     });
 }
 

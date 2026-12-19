@@ -41,7 +41,7 @@ import { setGlobal } from "stonev5-utils";
 import { mount, unmount } from "svelte";
 import { progStorage } from "./ProgressiveStorage";
 import { siyuan, timeUtil } from "../../sy-tomato-plugin/src/libs/utils";
-import { initProgFloatBtns, toggleFloatBarSystem, toggleFreeFloat } from "./ProgressiveBtn";
+import { destroyProgFloatBtns, initProgFloatBtns, toggleFloatBarSystem, toggleFreeFloat } from "./ProgressiveBtn";
 import { PROG_FLOAT_ICONS } from "./progIcons";
 import { initDigestMarker } from "./digestMarker";
 import { initMaterialMarker } from "./materialMarker";
@@ -375,8 +375,10 @@ export default class ThePlugin extends BaseTomatoPlugin {
 
     onunload(): void {
         uninstallReadonlyHotkeyBridge(this); // readonlyfix □5：只读态快捷键兜底桥 teardown 正轨（首行——纯拆卸零依赖，后面步骤抛错不致泄漏监听器）
+        digestProgressiveBox.onunload(); // ⌥Z 守卫的监听挂在 window 上，随卸载（停用、重载）摘掉
         prog.onunload();
         onunloadFleet();
+        destroyProgFloatBtns(); // 浮条组件直挂 body，内核卸载不摘——停用再启用新旧并存、一轮多攒一条（fc390 换人验收附带观察 2）
         closeFloatPopover(); // □11 浮层命令式挂载在 body——卸载不清理会残留+同屏双浮层（review P1）
         document.body.classList.remove("prog-digest-bg-on"); // □12 摘抄背景总闸随卸载摘除（review P2）
     }

@@ -601,13 +601,40 @@ html[data-theme-mode="dark"] .prog-material-trace {
 .protyle-wysiwyg div[data-node-id].prog-revtrace-block.prog-revtrace-t4 { box-shadow: inset -3px 0 0 0 var(--prog-rt-4); }
 // 挂卡块双条共存（□7 vision P1 破案）：内核闪卡左缘标记=box-shadow inset 2px 单值
 // （_wysiwyg.scss:116 [custom-riff-decks]）——box-shadow 同属性整值替换不可叠加，本族
-// 右缘条 (0,3,1) 压过内核 (0,2,0) 后青蓝左条被吞（原「左缘互盖」同根因换方向复发）。
-// 组合规则 (0,5,1) 显式双值：左=内核青蓝 2px 原参原色，右=本族紫 3px。
-.protyle-wysiwyg div[data-node-id][custom-riff-decks].prog-revtrace-block.prog-revtrace-t0 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-0); }
-.protyle-wysiwyg div[data-node-id][custom-riff-decks].prog-revtrace-block.prog-revtrace-t1 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-1); }
-.protyle-wysiwyg div[data-node-id][custom-riff-decks].prog-revtrace-block.prog-revtrace-t2 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-2); }
-.protyle-wysiwyg div[data-node-id][custom-riff-decks].prog-revtrace-block.prog-revtrace-t3 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-3); }
-.protyle-wysiwyg div[data-node-id][custom-riff-decks].prog-revtrace-block.prog-revtrace-t4 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-4); }
+// 右缘条压过内核左条后青蓝左条被吞（原「左缘互盖」同根因换方向复发）：本族单条规则 (0,4,1)，
+// 内核老样子那条 (0,4,0)、新样子那条 (0,3,0)。
+// 组合规则显式双值：左=内核青蓝 2px 原参原色，右=本族紫 3px。新样子那组 (0,5,1)，老样子那组多一个
+// :not([data-flashcard-source]) 是 (0,6,1)——两组都压得过本族单条规则和内核左条。
+// 思源 3.9.0 起卡块有两种长相，分两组并列、靠属性自己认（对齐内核 _wysiwyg.scss:150-153，不用判模式）：
+//  · 老样子：块属性里有 custom-riff-decks（3.8 及更早只有这一种；3.9.0 上老接口加的卡也带）。
+//    内核这条多了一个 :not([data-flashcard-source])——官方界面取消制卡以后，块上有
+//    custom-riff-decks 的内核会把页面标记改写成 data-flashcard-source="false"
+//    （app/src/card/makeCard.ts:60-75），内核不出左条，这里也不出。3.8 的块没有这个属性，等于没加；
+//  · 新样子：块上只有页面标记 data-flashcard-source="true"、没有 custom-riff-decks（3.9.0 官方
+//    界面做的卡、新接口制的卡）。原来只认 custom-riff-decks，这种卡染上修订痕迹后左边的内核
+//    条被单条规则吞掉（对表实测：新制的卡只剩右边紫条）。
+//  · 有属性可不是卡：块上留着 custom-riff-decks、页面标记是 "false"（3.9.0 上在官方界面取消制卡
+//    以后就是这个样子，内核不清这个属性：app/src/card/makeCard.ts:61-69、flashcardV2Badge.ts:155-162）。
+//    内核不认它是卡源、不画左条，上面两组也都不命中，只该有修订条。可页面上要是还挂着一份旧写法的
+//    渐进样式（只认 custom-riff-decks 的那五条双条规则，(0,5,1)——实例上装的 sy-seller-plugin 就内联了
+//    一份，换人验收抓到的），它会命中、把左条画回来，还压得过本族单条规则 (0,4,1)。下面这组多带一个
+//    [data-flashcard-source="false"] 把特异性抬到 (0,6,1)，声明跟单条规则一样，把这种块让回「只有修订条」。
+//    3.8 及更早的块没有 data-flashcard-source，这组选不到东西。
+.protyle-wysiwyg div[data-node-id][custom-riff-decks]:not([data-flashcard-source]).prog-revtrace-block.prog-revtrace-t0 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-0); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks]:not([data-flashcard-source]).prog-revtrace-block.prog-revtrace-t1 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-1); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks]:not([data-flashcard-source]).prog-revtrace-block.prog-revtrace-t2 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-2); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks]:not([data-flashcard-source]).prog-revtrace-block.prog-revtrace-t3 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-3); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks]:not([data-flashcard-source]).prog-revtrace-block.prog-revtrace-t4 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-4); }
+.protyle-wysiwyg div[data-node-id][data-flashcard-source="true"].prog-revtrace-block.prog-revtrace-t0 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-0); }
+.protyle-wysiwyg div[data-node-id][data-flashcard-source="true"].prog-revtrace-block.prog-revtrace-t1 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-1); }
+.protyle-wysiwyg div[data-node-id][data-flashcard-source="true"].prog-revtrace-block.prog-revtrace-t2 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-2); }
+.protyle-wysiwyg div[data-node-id][data-flashcard-source="true"].prog-revtrace-block.prog-revtrace-t3 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-3); }
+.protyle-wysiwyg div[data-node-id][data-flashcard-source="true"].prog-revtrace-block.prog-revtrace-t4 { box-shadow: inset 2px 0 0 0 var(--b3-protyle-inline-mark-background), inset -3px 0 0 0 var(--prog-rt-4); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks][data-flashcard-source="false"].prog-revtrace-block.prog-revtrace-t0 { box-shadow: inset -3px 0 0 0 var(--prog-rt-0); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks][data-flashcard-source="false"].prog-revtrace-block.prog-revtrace-t1 { box-shadow: inset -3px 0 0 0 var(--prog-rt-1); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks][data-flashcard-source="false"].prog-revtrace-block.prog-revtrace-t2 { box-shadow: inset -3px 0 0 0 var(--prog-rt-2); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks][data-flashcard-source="false"].prog-revtrace-block.prog-revtrace-t3 { box-shadow: inset -3px 0 0 0 var(--prog-rt-3); }
+.protyle-wysiwyg div[data-node-id][custom-riff-decks][data-flashcard-source="false"].prog-revtrace-block.prog-revtrace-t4 { box-shadow: inset -3px 0 0 0 var(--prog-rt-4); }
 
 // 期5 素材徽标（materialMarker 注入 span，写作书片内素材块）：matfeed □5 形态分工后
 // =入托盘徽章独挑（图标=素材语义，与原书侧 .prog-material-trace 同形同参）+胶囊
@@ -2612,6 +2639,17 @@ html[data-theme-mode="dark"] .prog-material-tag {
 .prog-revcard .card__action > div:has(button[data-type="4"]) {
   display: none;
 }
+// 思源 3.9.0 新复习界面（.card__v2-session）：官方四档评分钮是评分行
+// [data-flashcard-action="ratings"] 的直接子级 button，各带 data-rating，上面四条找不到它们
+// （新界面没有 button[data-type="1"]～"4"、也不包 div）。并列加这条藏官方四档钮；渐进自己的
+// 「下一张」主钮不带 data-rating、徽标是 span，不受影响。prog-revcard 类由换皮代码挂
+// （readCurveCardUI.ts 的 mountV2）：老界面挂在 .card__main 上，新界面挂在评分行自己身上
+// （不挂面根——面根的 class 是「复习面跟踪器」认「面变了」的签名的一部分）；两种挂法各写一条。
+// 3.8 及更早没有 [data-flashcard-action]，这条选不到东西，等于不存在（设计 02 的 86 行）
+[data-flashcard-action="ratings"].prog-revcard > button[data-rating],
+.prog-revcard [data-flashcard-action="ratings"] button[data-rating] {
+  display: none;
+}
 // 答题行（行内有直接 button 子级）藏我方主钮组：阅读卡若被用户加了挖空会先出答题态，
 // good.click() 在该态打空无动作——藏掉防死钮（评分行=组式布局无直接 button 子级，不受影响）
 .prog-revcard .card__action:has(> button) .prog-revcard-next-el {
@@ -2735,6 +2773,45 @@ html[data-theme-mode="dark"] .prog-material-tag {
 
     // revbadge3：素材卡文案变长（「渐进阅读 · 素材 · 剩 N 条」），zh 在等分列内实测
     // 不溢出；en 等长语种超列宽时截断兜底（title 语义同族——信息平铺，ellipsis 只兜极端）
+    > .prog-revcard-badge-text {
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+}
+// 思源 3.9.0 新复习界面（.card__v2-session）同一件事：上面那条 86px 规则的选择器在这儿不成立——
+// prog-revcard 挂在评分行自己身上（readCurveCardUI.ts 的 mountV2，不是徽标的祖先），评分行里又有
+// 直接子级 button。不补的话徽标只剩上面「常态白芯片」的基础样式：36px 的小芯片挨着 86px 的大钮，
+// 正是 bear 打过回票的样子。
+// 新界面评分行 [data-flashcard-action="ratings"] 里阅读卡只有两样东西：徽标和「下一张」（官方四档被
+// 藏评分钮那条藏了）。「下一张」是 button.b3-button：吃官方 > .b3-button { flex: 1 1 0 }（等分列），
+// 里面的 card__icon 46px 行高 + margin-bottom 4 + 文字 20 + 上下 padding 8 = 86px 高（3.9.0 的
+// business/_card.scss:241-247、:209-217、:507-521），跟升级前评分行的大钮同高。
+// 徽标盒跟它同构（照上面 86px 那条改写）：跟「下一张」等分列；跟着行撑满、跟它一样高（align-self:
+// stretch，不写死 86——窄容器下官方把 card__icon 改成 30px 行高、钮变矮，这里跟着变）；芯片撑满全盒、
+// 上下不留内边距（那 8px 的空跟钮自己的 padding 对齐）、图标上文字下。行内间距用官方的 gap: 8px，
+// 徽标自己的 margin-right 归零。
+// 3.8 及更早没有 [data-flashcard-action]，这条选不到东西（设计 02 的 86 行）。
+[data-flashcard-action="ratings"].prog-revcard > .prog-revcard-badge.prog-revcard-mark-v2 {
+  align-self: stretch;
+  flex: 1 1 0;
+  min-width: 0;
+  margin-right: 0;
+
+  > .prog-revcard-chip {
+    width: 100%;
+    height: 100%;
+    padding: 0 8px;
+    flex-direction: column;
+    justify-content: center;
+    gap: 4px;
+
+    > svg {
+      width: 32px;
+      height: 46px;
+    }
+
     > .prog-revcard-badge-text {
       max-width: 100%;
       overflow: hidden;

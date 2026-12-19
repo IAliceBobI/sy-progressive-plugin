@@ -17,6 +17,7 @@ import { cardBlocksForMake, expandCardSelection } from "./flashCardChannel";
 import { parseBookIDFromCtime } from "./progData";
 import { shouldAddOriginRef } from "./flashCardRef";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
+import { noteWriteRejected } from "../../sy-tomato-plugin/src/libs/flashMode";
 import { lockWithLease } from "./lockLease";
 
 export enum CardType {
@@ -332,7 +333,9 @@ class FlashBox {
             }
             // SiYuan 3.8.0 起事务会校验 addFlashcards 的目标块已存在于块树，新卡片块不能在同一事务内注册；
             // /api/transactions 返回前事务已落盘（FlushTxQueue），此处注册安全
-            siyuan.addRiffCards([cardID])
+            // 3.9.0：换成回完整回包的封装（请求一个字不变），回包过一道 noteWriteRejected——只认「闪卡数据还在迁移」
+            // 那两句门控报错并提示一次；封装保证回的一定是对象、出错不抛，这里不用再接错
+            void siyuan.addRiffCardsFull([cardID]).then(noteWriteRejected);
             siyuan.pushMsg(text, 2000);
         })
     }

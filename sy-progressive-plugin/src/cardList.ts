@@ -3,6 +3,8 @@
 // 纯函数 parseCtimeBook/sortCardRows 的 TDD=tests/unit/cardList.test.ts。
 import { siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { PDIGEST_CTIME } from "../../sy-tomato-plugin/src/libs/gconst";
+import { withV2 } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { countDueCards } from "../../sy-tomato-plugin/src/libs/flashApi";
 
 /** ctime 归一形态：归属书 id + 锤态标志（🔨=卡已收进阅读曲线） */
 export interface CtimeBook {
@@ -98,7 +100,13 @@ export async function fetchBookCardRows(bookID: string): Promise<CardRow[]> {
             const batch = rows.slice(i, i + CHUNK);
             await Promise.all(batch.map(async r => {
                 try {
-                    r.due = (await siyuan.getTreeRiffDueCards(r.docID))?.unreviewedCount ?? 0;
+                    // 思源 3.9.0 新机制（v2-active）数到期走新接口 countDueCards（这篇加子孙文档，和老接口同范围）：
+                    // 官方界面做的卡、新接口制的卡旧接口数不到，清单行上没有到期徽标（对表实测）。
+                    // 3.8 及更早照原来那句原样走（设计 02 的 96 行）。两条路查不成都落到下面的 catch=0（老路查不成也回 0）
+                    r.due = await withV2(
+                        async () => countDueCards({ docID: r.docID }),
+                        async () => (await siyuan.getTreeRiffDueCards(r.docID))?.unreviewedCount ?? 0,
+                    );
                 } catch {
                     r.due = 0;
                 }

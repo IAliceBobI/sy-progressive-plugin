@@ -13,8 +13,10 @@
         title: string;
         point?: number;
         onExpand: () => void;
+        /** 浮窗形态的复习面开着时抬到它上面（ProgressiveFloatBtns 按「面变了」现算的层级）；0 或没给 = 用样式里的 10 */
+        zIndex?: number;
     }
-    let { kind, title, point = 0, onExpand }: PropsType = $props();
+    let { kind, title, point = 0, onExpand, zIndex = 0 }: PropsType = $props();
 
     const GLYPH: Record<FloatDocKind, string> = {
         book: "iconProgBook",
@@ -117,6 +119,7 @@
     aria-label={tip}
     bind:this={ball}
     style="left:{x}px;top:{y}px"
+    style:z-index={zIndex > 0 ? zIndex : undefined}
     onmousedown={startDrag}
     ontouchstart={startDragTouch}
     onclick={(e) => { if (!dragging) e.preventDefault(); }}
@@ -138,7 +141,8 @@
         color: var(--prog-accent, var(--b3-theme-primary));
         cursor: pointer;
         user-select: none;
-        /* 10 = 浮层安全档（恒低于内核弹层最小 z11，高于 protyle 常驻 ≤9） */
+        /* 10 = 浮层安全档（恒低于内核弹层最小 z11，高于 protyle 常驻 ≤9）。
+           浮窗形态的复习面开着时，上面 style:z-index 把它抬到那个对话框的上一层，关了自动回这里（展开态浮条同款） */
         z-index: 10;
         animation: prog-ball-in 0.15s ease-out;
     }

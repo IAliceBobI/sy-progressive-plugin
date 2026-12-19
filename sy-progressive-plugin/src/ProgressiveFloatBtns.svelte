@@ -6,8 +6,9 @@
     import { get } from "svelte/store";
     import { confirm, getFrontend, getAllEditor, type IProtyle } from "siyuan";
     import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
-    import { getProgressivePluginConfig, icon, siyuan } from "../../sy-tomato-plugin/src/libs/utils";
+    import { getProgressivePluginConfig, getProgressivePluginInstance, icon, siyuan } from "../../sy-tomato-plugin/src/libs/utils";
     import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
+    import { listReviewSurfaces, onReviewSurfaceChange, reviewDialogTopZ } from "../../sy-tomato-plugin/src/libs/reviewSurface";
     import { events } from "../../sy-tomato-plugin/src/libs/Events";
     import {
         prog, Progressive上一页, Progressive下一页,
@@ -1775,14 +1776,32 @@
         if (tipContainsPoint(ev.clientX, ev.clientY, tipTarget)) return;
         if (!to?.closest?.(".floatbar-body, #prog-float-tip")) hideTip();
     }
+    // 浮窗形态的复习面开着时浮条抬到它上面（同 PieceTopBar）：思源 3.9.0 的新复习界面开成浮窗是个对话框，层级是开的时候
+    // 往上加一给的（app/src/dialog/index.ts:112），浮条写死的 10 被它整个盖住、按钮点不到。面一变重读一次对话框层级，比它高一层；
+    // 没有浮窗复习面照旧是 10，用户把浮条置顶（zIndexPlus）时照旧是 999。只有 3.9.0 的新复习界面才有这种面，3.8 及更早
+    // listReviewSurfaces 是空的、恒为 0
+    let reviewZ = $state(0);
+    function syncReviewZ() {
+        reviewZ = reviewDialogTopZ(listReviewSurfaces());
+    }
+    const floatbarZ = $derived($zIndexPlus ? 999 : reviewZ > 0 ? reviewZ + 1 : 10);
+    // 收起态的球（挂在这张卡的内嵌编辑器上的那种：用户收起了浮条、或者「复习闪卡时隐藏分片按钮组」关着时按书／摘抄态出的就是球）
+    // 复习面露着的时候不收（它是复习卡自己的），写死的 10 会被浮窗形态的复习面盖住——同样抬到那个对话框的上一层。
+    // 只认浮窗复习面这一条：没有浮窗复习面就不写层级，落回球样式里的 10（升级前球一直是 10，用户置顶的 999 也只给展开态浮条）
+    const ballZ = $derived(reviewZ > 0 ? reviewZ + 1 : 0);
     onMount(() => {
         // 条内滚动（.floatbar-body ov:auto）时按钮动而 fixed 气泡不动——capture 级滚动即隐。
         // 守卫 tipTarget：只收拾自己的气泡，别把思源原生 tooltip（无全局 scroll 隐藏协议）
         // 一并误杀（review P1-1）
         const onScroll = () => { if (tipTarget) hideTip(); };
         window.addEventListener("scroll", onScroll, true);
+        // 复习面开了、关了、搬了位置跟着重读层级。渐进的插件实例是它 onload 时存进全局的，挂载这里才取得到
+        syncReviewZ();
+        const reviewBus = getProgressivePluginInstance()?.eventBus;
+        const offReviewChange = reviewBus ? onReviewSurfaceChange(reviewBus, syncReviewZ) : null;
         return () => {
             window.removeEventListener("scroll", onScroll, true);
+            offReviewChange?.();
             tipTarget = null;
             destroyFloatTip(); // unmount（浮条销毁）不留悬空气泡
         };
@@ -2028,19 +2047,19 @@
             <FloatBar
                 posKey="prog-piece-floatbar-pos"
                 title={$title}
-                zIndex={$zIndexPlus ? 999 : 10}
+                zIndex={floatbarZ}
                 onClose={() => ($kind === "free" ? freeFloatOff() : show.set(false))}
                 barClass="prog-fb"
                 children={btns}
             />
         {/if}
     {:else if !$expanded}
-        <FloatBall kind={$kind ?? "book"} title={$title} point={$point} onExpand={expandFloatBar} />
+        <FloatBall kind={$kind ?? "book"} title={$title} point={$point} onExpand={expandFloatBar} zIndex={ballZ} />
     {:else}
         <FloatBar
             posKey="prog-piece-floatbar-pos"
             title={$title}
-            zIndex={$zIndexPlus ? 999 : 10}
+            zIndex={floatbarZ}
             onClose={$kind === "free" ? freeFloatOff : collapseFloatBar}
             barClass="prog-fb"
             children={btns}

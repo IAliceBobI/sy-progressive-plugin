@@ -1,11 +1,11 @@
 import { IProtyle } from "siyuan";
 import { getAllEditor } from "siyuan";
-import { CONTENT_EDITABLE, MarkKey } from "../../sy-tomato-plugin/src/libs/gconst";
+import { CONTENT_EDITABLE, MarkKey, PDIGEST_CTIME, PDIGEST_PARENT_ID } from "../../sy-tomato-plugin/src/libs/gconst";
 import { getActiveDocID, getContenteditableElement, getSyElement, isEditor, siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { HtmlCBType } from "./constants";
 import { prog } from "./Progressive";
 import { events } from "../../sy-tomato-plugin/src/libs/Events";
-import { setGlobal } from "stonev5-utils";
+import { getGlobal, setGlobal } from "stonev5-utils";
 import { mount, unmount } from "svelte";
 import ProgressiveFloatBtns from "./ProgressiveFloatBtns.svelte";
 import { digSubrankOpen, floatbarExpandPref, hideBtnsInFlashCard, initProgFloatBtnsDisable, pieceTailCard, writableWithGet } from "../../sy-tomato-plugin/src/libs/stores";
@@ -13,10 +13,13 @@ import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
 import { FloatDocKind, detectFloatDoc, expandAtAppear, shouldRefreshDue, digestMarkBookID } from "./progFloatState";
 import { progStorage } from "./ProgressiveStorage";
 import { formatDueCount } from "./progFloatState";
-import { markDigests, markDigestTag, clearDigestMarks } from "./digestMarker";
+import { markDigests, markDigestTag, clearDigestMarks, ensureDigestMarks } from "./digestMarker";
 import { detectWritingTreeDoc } from "./writeTree";
 import { getDocIalPieces } from "./progData";
 import { isCardHost, revTraceOnAppear } from "./revTrace";
+import { PIECE_IDX_KEY } from "./originTrace";
+import { isV2Active } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { listReviewSurfaces, type ReviewSurface } from "../../sy-tomato-plugin/src/libs/reviewSurface";
 import { markMaterials } from "./materialMarker";
 import { markMaterialTraces, markMaterialTag } from "./materialTrace";
 import { fetchBookCardRows } from "./cardList";
@@ -100,10 +103,32 @@ export function openDigestSubrank() {
 // 现场连续用）；清点=显式 ✕（collapseFloatBar）、freeFloatOff、非卡宿主出场、卡宿主销毁。
 let cardHostExplicit = false;
 
+/** 思源 3.9.0 的新复习界面：卡面不是编辑器，点一下卡面正文才在卡面里开一个内嵌编辑器（app/src/card/flashcardV2InlineEditor.ts，
+ *  是个真 Protyle，根元素 div.protyle 在 [data-flashcard-inline-editor] 盒子里，官方 getAllEditor 认得出）。
+ *  这个盒子露在外面（宽度大于 0）才算开着：同时开着几个复习面时内嵌编辑器可能不止一个，藏在后台页签里的那个盒子宽是 0。
+ *  shownOnly=false 时不看宽度，只要根元素在那个盒子里就算（给销毁事件用：那一刻盒子已经在拆了）。
+ *  3.8 及更早页面上没有这种盒子，恒回 null */
+function inlineEditorBoxOf(protyle: IProtyle | null | undefined, shownOnly = true): HTMLElement | null {
+    const el = protyle?.element;
+    const box = el && typeof el.closest === "function" ? el.closest("[data-flashcard-inline-editor]") as HTMLElement | null : null;
+    if (!box || (shownOnly && box.getBoundingClientRect().width <= 0)) return null;
+    return box;
+}
+
+/** 复习卡宿主（出场链口径）：老的闪卡预览／复习界面宿主（根元素带 card__block 类），或者思源 3.9.0 新复习界面卡面里开着的内嵌编辑器。
+ *  两边都先认新的、认不出再走老的判法；3.8 及更早前半句恒假，等于原来的 isCardHost */
+function isReviewHost(protyle: IProtyle): boolean {
+    return !!inlineEditorBoxOf(protyle) || isCardHost(protyle);
+}
+
 /** □3：当前在场的复习卡宿主 protyle（card__block）。点击复习卡后 events.currentProtyle
  *  即它；一次都没点过卡内容时（打开复习直接点尾卡钮）currentProtyle 还是后台文档——
- *  兜底扫编辑器注册表（dialogs.editors 注册面=getActiveEditor 同一扫描面） */
+ *  兜底扫编辑器注册表（dialogs.editors 注册面=getActiveEditor 同一扫描面）。
+ *  思源 3.9.0 的新复习界面：卡面里开着的内嵌编辑器也是复习卡宿主（认法见 inlineEditorBoxOf），排在老判法前面 */
 export function cardHostProtyle(): IProtyle | null {
+    if (inlineEditorBoxOf(events.currentProtyle())) return events.currentProtyle();
+    const inline = getAllEditor().find(p => !!inlineEditorBoxOf(p?.protyle))?.protyle;
+    if (inline) return inline;
     const cur = events.currentProtyle();
     if (cur?.element?.classList?.contains("card__block")) return cur;
     return getAllEditor().find(p => p?.protyle?.element?.classList?.contains("card__block"))?.protyle ?? null;
@@ -180,19 +205,48 @@ export function freeFloatOff() {
 // 子排常驻后无需「不可见即清」兜底（旧订阅防 ⇧⌥Z 开子排后跨文档带旧开合态）——开是默认态，
 // 出场 docChanged 恒重置为开，✂ 收起只在同文档会话内生效（2026-08-31 随子排转常驻移除）。
 
+// 浮条组件的卸载函数挂在 globalThis 上（setGlobal 自动加盐前缀）：挂它的那一代自己留，谁来都调得到。
+// 浮条直挂 document.body，内核卸载只摘它登记过的顶栏/状态栏图标和插件样式，不碰插件自己挂的 DOM——
+// 不自己摘，界面上停用再启用渐进，停用前的浮条就留在页面上，新旧并存，一轮多攒一条（fc390 换人验收
+// 附带观察 2 实锤）。卸载又必须用挂它那一代的 unmount：思源每加载一次插件就 window.eval 重跑整份代码，
+// 各带一份 Svelte 运行时，而 unmount 只认本运行时登记过的组件，新一代拿自己的 unmount 去卸上一代的
+// 组件查不到、静默返回（改前这里就是那么卸的，从来没摘掉过）。摘法同浮层 overlays.ts：卸载函数挂
+// globalThis + 新一代挂之前先摘上一代的（部署重载的惰性路径不走 onunload）+ onunload 兜底；番茄浮球
+// sweepFloatingBalls 是同一家族的先例（body 直挂的东西卸载时得自己收）。
+const FLOAT_BTN_HANDLE_KEY = "initProgFloatBtns 2025-07-15 23:47:53";
+/** 本代挂的浮条组件的卸载函数（本代没挂过=空） */
+let myFloatBtnDestroy: (() => void) | null = null;
+
+/** 摘掉 globalThis 上登记的那条浮条并清登记，谁挂的都摘 */
+function takeProgFloatBtns(): void {
+    const prev = getGlobal<(() => void) | null>(FLOAT_BTN_HANDLE_KEY);
+    if (typeof prev !== "function") return; // 没挂过（空），或旧版本代码留的是组件对象而不是卸载函数——都认不出来，不动
+    setGlobal(FLOAT_BTN_HANDLE_KEY, null);
+    prev();
+}
+
+/** 插件 onunload 调：摘掉本代挂的浮条组件（停用、重载时收走）。只摘自己挂的那条——
+ *  页面上那条要是新一代的（本代卸载迟到了），不碰 */
+export function destroyProgFloatBtns(): void {
+    if (getGlobal<(() => void) | null>(FLOAT_BTN_HANDLE_KEY) !== myFloatBtnDestroy) return;
+    takeProgFloatBtns();
+    myFloatBtnDestroy = null;
+}
+
 export function initProgFloatBtns() {
+    takeProgFloatBtns(); // 上一代留下的先摘，开关关着也要摘：下面挂的（或不挂）之后页面上不能还留着旧的
+    myFloatBtnDestroy = null;
     if (initProgFloatBtnsDisable.get()) {
         return;
     }
-    const btns = setGlobal("initProgFloatBtns 2025-07-15 23:47:53", mount(ProgressiveFloatBtns, {
+    const btns = mount(ProgressiveFloatBtns, {
         target: document.body,
         props: {
             show, expanded, kind, title, point, noteID, bookID, zIndexPlus, dueText, digOpen,
         }
-    }));
-    if (btns != null) {
-        unmount(btns);
-    }
+    });
+    myFloatBtnDestroy = () => unmount(btns);
+    setGlobal(FLOAT_BTN_HANDLE_KEY, myFloatBtnDestroy);
 }
 
 /** 附属卡到期数（出场时异步刷新，防抖 bookID）。bookcards □3 起口径=清单账
@@ -257,6 +311,78 @@ function retrofitDigestTailCard(protyle: IProtyle): void {
     } catch { /* 装饰层静默不扰主流程 */ }
 }
 
+// ==================== 思源 3.9.0 新复习界面：露着的时候后台文档的浮条不出场 ====================
+// 升级前官方复习界面是个模态对话框，切过去复习，浮条要么被它整个盖住、要么是复习卡宿主自己的（z999）。
+// 3.9.0 把复习界面改成了页签（或者一个普通浮窗）：页签形态下它跟文档页签并排，切过去复习不出场链事件，后台文档的浮条
+// 原样留在窗口底下，正好盖住卡面底部的四个评分钮和「继续复习」；浮窗形态下浮条的层级还特意比复习浮窗高（M0 的
+// reviewDialogTopZ，为的是内嵌编辑器里的浮条点得到）。所以把「页面上有露着的新复习面」也认成「在复习」：
+//   · 挂在后台文档上的浮条——收；复习面都收起来了（页签切走、浮窗关掉）再放出来，等于升级前关掉复习对话框以后浮条还在；
+//   · 挂在这张卡里开着的内嵌编辑器上的浮条（「再摘抄」放行出来的）——留着，那是复习卡自己的浮条；
+//     只是那张卡的面被切走、内嵌编辑器不露了的时候也收（升级前关对话框=编辑器销毁=浮条跟着收，这里补上同款）。
+// 卡面本身（没开内嵌编辑器）出不了浮条：它不是编辑器，浮条子排的动作都是照着当前编辑器的选区做的。
+// 3.8 及更早页面上没有新复习面，下面这几段全是空转，行为不变。
+
+/** 浮条现在挂在哪个编辑器上（show 那一刻记下的） */
+let floatProtyle: IProtyle | null = null;
+/** 被复习面拦下没出场的那个编辑器：它本来该出浮条，等复习面都收起来再放出来 */
+let floatHeldBy: IProtyle | null = null;
+
+/** 页面上有没有露着的新复习面（页签、浮窗两种形态都算；藏在后台页签里的不算） */
+function anyReviewSurfaceShown(): boolean {
+    return listReviewSurfaces().some(s => s && !s.gone && s.visible);
+}
+
+/** 这个编辑器的浮条这会儿该不该被复习面拦下：有露着的复习面，而它不是这张卡里开着的内嵌编辑器（那一种是复习卡自己的浮条） */
+function floatHeldByReview(protyle: IProtyle): boolean {
+    if (isReviewHost(protyle)) return false;
+    return anyReviewSurfaceShown();
+}
+
+/** 复习面都收起来了：把被拦下的那个编辑器的浮条放出来。只在本来的条件都还成立时才放——浮条总开关没关、浮条没改挂别的文档、
+ *  那个编辑器还在页面上而且是露着的（页签切到了别的文档上就不放，切回来出场链自己会出） */
+function releaseFloatHeldByReview(): void {
+    const held = floatHeldBy;
+    floatHeldBy = null;
+    if (!held || show.get()) return;
+    // 浮条总开关关着就不放：出场链开头本来就不让浮条出（initProgFloatBtnsDisable 那一句），这里是另一条放它出来的路，同样要挡——
+    // 不然「被复习面拦下 → 关掉总开关 → 复习页签切走」浮条会自己冒出来
+    if (initProgFloatBtnsDisable.get()) return;
+    if (noteID.get() !== events.getInfo(held).docID) return;
+    const el = held.element;
+    if (!el?.isConnected || el.getClientRects().length === 0) return;
+    show.set(true);
+}
+
+/** 复习面变了以后对一遍浮条（Progressive.onload 订「面变了」，回调里同步调——只看 DOM、不发请求、不等模式，
+ *  面一露出来就得马上收，不然评分钮被盖到下一次翻卡）。传进来的是页面上现在的全部复习面 */
+export function floatBarFollowReviewSurfaces(live: ReviewSurface[]): void {
+    const host = floatProtyle;
+    // 浮条挂在这张卡的内嵌编辑器上（「再摘抄」放行出来的）：它是复习卡自己的浮条，有露着的复习面也留着；
+    // 只是那个编辑器不露了（面被切走）就收，放行标记一起清。挂在老界面卡宿主（card__block）上的不归这儿管，照升级前
+    if (show.get() && host && inlineEditorBoxOf(host, false)) {
+        if (!inlineEditorBoxOf(host)) {
+            show.set(false);
+            cardHostExplicit = false;
+            if (floatHeldBy === host) floatHeldBy = null;
+        }
+        return;
+    }
+    if (live.some(s => s && !s.gone && s.visible)) {
+        if (show.get() && floatProtyle && !isReviewHost(floatProtyle)) {
+            show.set(false);
+            floatHeldBy = floatProtyle;
+        }
+        return;
+    }
+    releaseFloatHeldByReview();
+}
+
+/** 浮条跟着一张卡的内嵌编辑器走到底：那个编辑器销毁了（点了「继续复习」）就把它从两本账上划掉 */
+function forgetFloatProtyle(protyle: IProtyle): void {
+    if (floatProtyle === protyle) floatProtyle = null;
+    if (floatHeldBy === protyle) floatHeldBy = null;
+}
+
 export async function progressiveBtnFloating(protyle: IProtyle, closed = false) {
     if (closed) {
         // destroy_protyle 只收浮条、不做任何全局态清理：被销毁视图的 DOM 随页签消亡，全局
@@ -265,11 +391,12 @@ export async function progressiveBtnFloating(protyle: IProtyle, closed = false) 
         // app/src/protyle/util/destroy.ts，思源升级若改 destroy 语义需复核此处）。
         // 宿主 gate：noteID 只可能被编辑器或闪卡预览宿主写入，其它 protyle（块引浮窗/搜索
         // 预览/历史版本视图）销毁时宿主页签还开着，不收浮条。
-        const canHost = isEditor(protyle) || isCardHost(protyle);
+        const canHost = isEditor(protyle) || isCardHost(protyle) || !!inlineEditorBoxOf(protyle, false);
         if (canHost && events.getInfo(protyle).docID == noteID.get()) {
             show.set(false)
         }
         cardHostExplicit = false; // □3：卡宿主销毁（复习界面关闭/翻卡拆建）=放行失效
+        forgetFloatProtyle(protyle);
         return;
     }
     retrofitDigestTailCard(protyle);
@@ -280,7 +407,7 @@ export async function progressiveBtnFloating(protyle: IProtyle, closed = false) 
     let { attrs, docID, name } = events.getInfo(protyle)
     let attrsIsFinal = false;   // attrs 已直查内核（闪卡预览分支）——识别落空也无需兜底重查
     zIndexPlus.set(false);
-    if (isCardHost(protyle)) {
+    if (isReviewHost(protyle)) {
         // 闪卡预览里显示的是分片：维持片态出场（hideBtnsInFlashCard 可关）；
         // □11 free 态不进闪卡预览（普通文档的卡预览弹 free 浮条违反直觉，review P2）
         // □3：cardHostExplicit=尾卡「再摘抄」钮的显式放行（forceCardHostFloatBar），
@@ -302,6 +429,10 @@ export async function progressiveBtnFloating(protyle: IProtyle, closed = false) 
         zIndexPlus.set(true);
     } else {
         if (!isEditor(protyle)) {
+            // 思源 3.9.0 新复习界面上点铅笔弹出的编辑浮窗（内核拿块面板装的那个）也不是文档编辑器，可它是复习卡的一部分，
+            // 见文件后面「复习卡的铅笔编辑浮窗」那段。别的面板（块引浮窗、搜索预览）升级前就不打痕迹，照旧什么都不做。
+            // 打痕迹要等内核回话，不占出场锁：放出去自己跑
+            if (isReviewSourceEditor(protyle)) void markReviewSourceEditor(protyle);
             return;
         }
         cardHostExplicit = false; // □3：离开卡宿主（普通编辑器出场）=放行失效
@@ -327,7 +458,7 @@ export async function progressiveBtnFloating(protyle: IProtyle, closed = false) 
     // !isCardHost=结构性双保险：卡宿主守卫放行后 attrsIsFinal=true 本就跳过本块，显式
     // 判定使「卡片宿主不进树判定」成为不变式（复习界面无手动槽懒补标场景——快照非
     // 现场，全树拉取纯浪费），未来 attrsIsFinal 语义重构不破功
-    if (!id && docID && !attrsIsFinal && !isCardHost(protyle) && !verifiedNormalDoc.has(docID)) {
+    if (!id && docID && !attrsIsFinal && !isReviewHost(protyle) && !verifiedNormalDoc.has(docID)) {
         id = detectFloatDoc(await siyuan.getBlockAttrs(docID), docID, bookOf);
         if (!id) {
             // progtree □1 树兜底：手动建的书下槽（无 MarkKey）立即生效——树判定命中
@@ -360,7 +491,7 @@ export async function progressiveBtnFloating(protyle: IProtyle, closed = false) 
     // 每本写作书全树拉取纯浪费，且翻卡瞬间带写副作用（剥标）——真拖出的片由编辑器
     // 出场补剥（本块对编辑器宿主照跑），降级最多延迟到用户真正打开该文档
     const bi1 = id ? progStorage.peekBookInfo(id.bookID) : undefined;
-    if (id?.kind === "piece" && docID && bi1?.writing && !bi1.ignored && !bi1.archived && !isCardHost(protyle)) {
+    if (id?.kind === "piece" && docID && bi1?.writing && !bi1.ignored && !bi1.archived && !isReviewHost(protyle)) {
         // cacheNegative：剥标验树吃新鲜缓存「不含」结论（免每击实拉；陈旧树晚剥 30s
         // 同档可接受，误剥有再拖回来懒补标闭环兜底——对照懒补标通道不吃负结论的缘由
         // 见 writeTree.detectWritingTreeDoc 头注）
@@ -398,7 +529,12 @@ export async function progressiveBtnFloating(protyle: IProtyle, closed = false) 
 
     // 同文档重复触发（click-editorcontent 等）不重置展开态；跨文档按态重置
     const docChanged = docID !== noteID.get() || nextKind !== kind.get();
-    show.set(true);
+    // 思源 3.9.0 的新复习界面露着（见文件前面「露着的时候后台文档的浮条不出场」）：浮条这次不出，其余状态照常记全
+    // （文档、态、展开偏好都按出场的规矩走），等复习面都收起来了直接放出来；复习卡自己的浮条（内嵌编辑器上的）不受影响
+    const heldByReview = floatHeldByReview(protyle);
+    show.set(!heldByReview);
+    floatProtyle = protyle;
+    floatHeldBy = heldByReview ? protyle : null;
     noteID.set(docID);
     kind.set(nextKind);
     title.set(name);
@@ -494,4 +630,345 @@ export async function floatSwapBook(writingBookID?: string) {
         return;
     }
     await prog.startToLearnWithLock();
+}
+
+// ==================== 思源 3.9.0 新复习界面：摘抄卡面上的身份／状态胶囊 ====================
+// 升级前复习卡宿主是个编辑器实例，摘抄文档卡出场时 markDigestTag 往它的 .protyle-title 里挂三颗胶囊（✒ 摘抄、背诵/留档…
+// 这类状态、回原书）——hideBtnsInFlashCard 出厂开着，复习态浮条不出场，这三颗是卡上唯一显式的回原书入口。
+// 3.9.0 的新复习界面卡面不是编辑器实例，没有 .protyle-title，文档块自己的 custom-* 属性在卡面上也不出现，这三颗就挂不上了。
+// 这里跟着「面变了」走：每个露着的复习面各管各的（同时开着几个面也不串），拿面上当前卡的块号问内核，是摘抄文档就挂，
+// 换卡重挂、面收尾／被切走／没了就清（回调参数里 gone 的面也靠这里清，不等会话结束的事件）。
+// 挂法：胶囊的画法一个字不改，还是调 markDigestTag——它只认 protyle.element（找 .protyle-title、清旧）、protyle.wysiwyg.element
+// （读 custom-pdigest-ctime 三个键、判还在不在页面上）、protyle.block.rootID（回原书用）。所以照这三个字段拼一个「假 protyle」：
+// element=面包屑行尾的壳，壳里一个带 .protyle-title 类的小盒（官方给它写了 34px 的上边距，行内样式归零），再藏一个带键的空元素。
+// 面藏着不挂（后台页签里的面宽是 0，挂了也看不见，白问内核）；卡面里开着内嵌编辑器时不挂（编辑器自己的标题区有胶囊，
+// 这里再挂就是两份）；移动端不挂（升级前的卡宿主守卫就是 isMobile 不挂）。
+// ⚠只动壳里的东西，内核的面包屑（[data-flashcard-path]）一个字不碰：内核每出一张卡都重写它。
+
+/** 面包屑行尾那个壳的类名。摘抄胶囊、「已入 N 槽」胶囊都挂在它里面 */
+const REV_TAG_SHELL_CLS = "prog-digest-tag-on-review";
+
+/** 每个复习面（会话根）对着哪张卡。shell 是空的 = 这张卡问过内核、不是摘抄，不用挂（记一笔，同卡的下一轮回调不再白问）；
+ *  attrs 非空 = 摘抄卡，壳被内核重绘拿掉了照它再拼 */
+interface RevTagMount {
+    blockID: string;
+    shell: HTMLElement | null;
+    attrs: Record<string, string> | null;
+}
+
+const revTagMounts = new Map<HTMLElement, RevTagMount>();
+/** 正在问内核「这张卡是不是摘抄」的面：会话根 → 块号。问回来了面已经翻到别的卡上，这一轮就作废 */
+const revTagAsking = new Map<HTMLElement, string>();
+
+function unmountRevTag(session: HTMLElement): void {
+    revTagMounts.get(session)?.shell?.remove();
+    revTagMounts.delete(session);
+    // 面里遗留的壳一并摘掉（按类名在这个面里全找一遍，换皮的 unmountV2 同款）：记在账上的只是本实例挂的那一个——
+    // 插件重载时旧实例的 onunload 不一定跑到（停用再启用、热重载），新实例初扫挂以前不把旧的清掉，同一行就挂成两份
+    session.querySelectorAll(`.${REV_TAG_SHELL_CLS}`).forEach(shell => shell.remove());
+}
+
+/** 面包屑行尾的壳：一个带 .protyle-title 类的小盒，拼好放到行尾、记到这张卡的账上。找不到行回 null */
+function ensureShell(surface: ReviewSurface, mounted: RevTagMount): HTMLElement | null {
+    const row = surface.session.querySelector<HTMLElement>(".card__v2-session-breadcrumb")
+        ?? (surface.session.querySelector("[data-flashcard-path]")?.parentElement as HTMLElement | null);
+    if (!row) return null;
+    const shell = document.createElement("span");
+    shell.className = REV_TAG_SHELL_CLS;
+    // 官方面包屑行是 flex 行、路径条 flex:1：壳放在行尾，占剩下的宽度，胶囊多了在壳里换行
+    shell.style.cssText = "display:inline-flex;align-items:center;flex:0 1 auto;min-width:0;max-width:72%;margin-left:8px;";
+    const title = document.createElement("span");
+    title.className = "protyle-title";
+    // 官方 .protyle-title 的样式是给文档标题区的（34px 上边距、编辑器字号），在这里全归零；胶囊自己的样式不靠它
+    title.style.cssText = "margin:0;padding:0;position:static;font:inherit;border-radius:0;display:inline-flex;align-items:center;flex-wrap:wrap;min-width:0;";
+    shell.append(title);
+    mounted.shell = shell;
+    row.append(shell);
+    return shell;
+}
+
+/** 拼壳、调 markDigestTag。attrs 是这张卡的块属性；不是摘抄就只记一笔不挂。
+ *  同一张卡已经记着了（壳还在页面上，或者查过不是摘抄）就直接回 */
+function mountRevTag(surface: ReviewSurface, attrs: Record<string, string> | null): void {
+    const mounted = revTagMounts.get(surface.session);
+    if (mounted && mounted.blockID === surface.blockID && (mounted.shell?.isConnected ?? true)) return;
+    unmountRevTag(surface.session);
+    if (!attrs?.[PDIGEST_CTIME]) {
+        revTagMounts.set(surface.session, { blockID: surface.blockID, shell: null, attrs: null });
+        return;
+    }
+    const rec: RevTagMount = { blockID: surface.blockID, shell: null, attrs };
+    revTagMounts.set(surface.session, rec);
+    const shell = ensureShell(surface, rec);
+    if (!shell) {
+        revTagMounts.delete(surface.session);   // 跟升级前一样：挂不上的不记账，下一轮回调再试
+        return;
+    }
+    const wys = document.createElement("span");
+    wys.style.display = "none";
+    for (const key of [PDIGEST_CTIME, PIECE_IDX_KEY, PDIGEST_PARENT_ID]) {
+        if (attrs[key]) wys.setAttribute(key, attrs[key]);
+    }
+    shell.append(wys);
+    try {
+        markDigestTag({ element: shell, wysiwyg: { element: wys }, block: { rootID: surface.blockID } });
+    } catch (error) {
+        debugLog("digestmark", `复习面上挂摘抄胶囊出错: ${error}`, "progressive");
+    }
+}
+
+/** 「面变了」以后对一遍每个面上的胶囊和痕迹。changed=这次变了的面；domOnly=这次只是面里的内容动了（内核重绘了卡面），
+ *  只把被拿掉的壳、痕迹补回来，不新挂。回调开头先等模式：新复习界面只在 v2-active 下有，别的模式直接走 */
+export async function syncDigestTagOnReviewSurfaces(changed: ReviewSurface[], domOnly = false): Promise<void> {
+    if (!(await isV2Active())) return;
+    const live = new Map<HTMLElement, ReviewSurface>();
+    for (const s of listReviewSurfaces()) live.set(s.session, s);
+    for (const s of changed ?? []) {
+        if (!s?.session) continue;
+        const now = live.get(s.session);
+        // 面没了：回调参数里标了 gone 的、已经不在页面上的、现在列不到的——清场（先认回调里那个 gone，不等再列一遍面）
+        if (s.gone || !s.session.isConnected || !now || now.gone) {
+            unmountRevTag(s.session);
+            revTagAsking.delete(s.session);
+            revFaceMarks.delete(s.session);
+            continue;
+        }
+        // 藏着的面不动它（不挂、也不清：切回来还会再报一次「面变了」）
+        if (!now.visible) continue;
+        // 收尾面上没有卡、翻页的空档里没有当前卡、卡面里开着内嵌编辑器（编辑器自己的标题区有胶囊）、移动端：都清
+        if (now.complete || !now.blockID || now.editing || events.isMobile) {
+            unmountRevTag(s.session);
+            revTagAsking.delete(s.session);
+            clearReviewFaceMarks(s.session);
+            continue;
+        }
+        const mounted = revTagMounts.get(s.session);
+        if (mounted && mounted.blockID === now.blockID) {
+            // 同一张卡：内核重绘卡面把壳拿掉了就照原样补回来（先前的壳已经不在页面上，挂在它上面的胶囊跟着没了）；
+            // 痕迹同理，缺了的补回来（都不再问内核）
+            if (mounted.shell && !mounted.shell.isConnected) mountRevTag(now, mounted.attrs);
+            void repairReviewFaceMarks(now);
+            continue;
+        }
+        if (domOnly && !mounted) continue;
+        // 换了卡（或者这张卡还没问过）：拿块号问内核这张卡是不是摘抄
+        if (revTagAsking.get(s.session) === now.blockID) continue;
+        revTagAsking.set(s.session, now.blockID);
+        unmountRevTag(s.session);
+        clearReviewFaceMarks(s.session);
+        let attrs: Record<string, string> | null = null;
+        try {
+            attrs = ((await siyuan.getBlockAttrs(now.blockID)) ?? null) as Record<string, string> | null;
+        } catch (error) {
+            debugLog("digestmark", `复习面上读卡属性失败 block=${now.blockID}: ${error}`, "progressive");
+        }
+        const failed = attrs === null;
+        if (revTagAsking.get(s.session) !== now.blockID) continue;   // 中间又翻页了：那一轮自己会挂
+        revTagAsking.delete(s.session);
+        // 问内核这几十毫秒里面可能已经换了卡：按现在的面重读一遍，不是这张卡就不挂
+        const fresh = listReviewSurfaces().find(x => x.session === s.session);
+        if (!fresh || fresh.blockID !== now.blockID || !fresh.visible || fresh.editing || fresh.complete) continue;
+        // 读失败不记「不是摘抄」：下一轮回调再试
+        if (failed) continue;
+        mountRevTag(fresh, attrs);
+        void markReviewFace(fresh, attrs);
+    }
+}
+
+/** 插件卸载的时候清场：把各面上挂的壳、痕迹都摘掉 */
+export function unmountDigestTagOnReviewSurfaces(): void {
+    for (const session of new Set([...revTagMounts.keys(), ...revFaceMarks.keys()])) {
+        unmountRevTag(session);
+        clearReviewFaceMarks(session);
+    }
+    revTagAsking.clear();
+}
+
+// ==================== 思源 3.9.0 新复习界面：卡面上的摘抄痕迹、素材痕迹；铅笔编辑浮窗里的同款 ====================
+// 升级前复习卡宿主是个编辑器实例，出场链每回出场都给它打这几样：块上的摘抄痕迹（markDigests → span.prog-digest-mark，
+// 用户开了「摘抄原文背景」时块跟着有底色）、素材痕迹（markMaterialTraces → span.prog-material-trace，「这段进过写作书的槽」）、
+// 文档级「已入 N 槽」胶囊（markMaterialTag）、写作书片里的素材徽标（markMaterials）。3.9.0 的卡面不是编辑器实例，出场链走不到它，
+// 这些就全没了（鸟 12-14：卡面上已摘抄的块没有底色，原文档编辑器里有；对表时漏的一行）。
+// 这里跟着上面胶囊那条路走：拿面上当前卡的卡源块问内核它在哪篇文档、文档是什么身份，照出场链的识别和求值
+// （detectFloatDoc + digestMarkBookID）算出该打什么，打到卡面盖上（[data-flashcard-face]：正面、背面、上下文都在它里面；
+// 卡面里开着的内嵌编辑器不在——那个是真编辑器，出场链自己管，升级前卡宿主那套）。卡面上的块带 data-node-id、也在
+// .protyle-wysiwyg 里（fc390 实测），样式表那几条规则原样就认，不用另写。
+// · 摘抄痕迹走 ensureDigestMarks（缺了才补）。素材那三样的函数是清了重挂的，只在换了卡、或者上一轮挂过的东西没了、
+//   或者卡面上的块数变了的时候才调——复习面跟踪器盯着面里的增删，插件往面里动一下节点它就再报一轮「面里的内容动了」，
+//   每轮都调就成了「挂→报→重挂→报」的死循环；
+// · 浮条总开关关着不打：出场链开头就挡了，普通文档上也没有痕迹，卡面跟原文档编辑器走；
+// · 「复习闪卡时隐藏分片按钮组」不管这个，它只管浮条（上面 markDigestTag 那段的口径）；
+// · 面没了、收尾了、开内嵌编辑器了、移动端：清；等内核那会儿翻卡了，迟到的那份不挂（胶囊同款守卫）。
+// 3.8 及更早页面上没有新复习面，这段全是空转。
+
+/** 这张卡的文档身份：卡源块所在的文档号 + 文档属性 */
+interface RevCardDoc {
+    rootID: string;
+    attrs: Record<string, string>;
+}
+
+/** 每个复习面上「这张卡的痕迹」的账 */
+interface RevFaceMark {
+    /** 对着哪张卡挂的 */
+    blockID: string;
+    /** 面根。上面挂着当前卡的块号（data-flashcard-locate-block-id，reviewSurface.ts 的 LOCATE_ATTR；翻页先删后设、收尾面没有），
+     *  等内核回来以后拿它判「还是不是这张卡」，不用量尺寸 */
+    el: HTMLElement;
+    /** 这张卡的文档身份；空 = 还没问到 */
+    doc: RevCardDoc | null;
+    /** 上一轮卡面盖上有几个块：变了（背面翻出来了、内容改了）就把素材那三样重打一遍 */
+    blockCount: number;
+    /** 上一轮在卡面盖上挂过素材痕迹／素材徽标的块号 */
+    traced: string[];
+    /** 上一轮壳里挂过「已入 N 槽」胶囊 */
+    materialTag: boolean;
+}
+
+const revFaceMarks = new Map<HTMLElement, RevFaceMark>();
+
+/** 卡面盖上本模块挂的三种节点（「已入 N 槽」胶囊在壳里，跟着壳走 unmountRevTag） */
+const FACE_MARK_SEL = "[data-flashcard-face] .prog-digest-mark, [data-flashcard-face] .prog-material-trace, [data-flashcard-face] .prog-material-mark";
+const FACE_LOCATE_ATTR = "data-flashcard-locate-block-id";
+
+/** 清掉这个面上卡面盖里的痕迹，账划掉。等内核的那些轮次靠「账上不是自己那笔」作废 */
+function clearReviewFaceMarks(session: HTMLElement): void {
+    revFaceMarks.delete(session);
+    session.querySelectorAll(FACE_MARK_SEL).forEach(m => m.remove());
+}
+
+/** 一个文档「出场链会给它打哪些痕迹」：照出场链的识别（detectFloatDoc）和求值（digestMarkBookID）走一遍，attrs=文档属性。
+ *  markBookID 空串 = 不打摘抄痕迹（摘抄文档：卡片零痕迹，升级前就这样）；识别落空的是普通文档，出场链按文档号自指查 */
+function marksOfDoc(attrs: Record<string, string>, rootID: string): { kind: FloatDocKind | null; bookID: string; markBookID: string } {
+    const id = detectFloatDoc(attrs, rootID, bid => progStorage.docBookID(bid));
+    const kind = id?.kind ?? null;
+    const bookID = id?.bookID ?? "";
+    return { kind, bookID, markBookID: kind ? digestMarkBookID(kind, bookID, rootID) : rootID };
+}
+
+/** 面上这张卡的文档身份。attrs=这张卡的块属性（胶囊那一步已经问来的）。整篇卡（卡源块就是文档自己：摘抄文档卡、片的标题卡）
+ *  块属性就是文档属性，不用再问；段落卡问内核两回（在哪篇文档、文档属性）。问不回来回 null，这一轮不打 */
+async function reviewCardDoc(blockID: string, attrs: Record<string, string> | null): Promise<RevCardDoc | null> {
+    if (!attrs) return null;
+    if (attrs[PDIGEST_CTIME] || attrs[MarkKey]) return { rootID: blockID, attrs };
+    const info = await siyuan.getBlockInfo(blockID).catch(() => null) as { rootID?: string } | null;
+    const rootID = info?.rootID ?? "";
+    if (!rootID) return null;
+    if (rootID === blockID) return { rootID, attrs };
+    const docAttrs = ((await siyuan.getBlockAttrs(rootID).catch(() => null)) ?? null) as Record<string, string> | null;
+    return docAttrs ? { rootID, attrs: docAttrs } : null;
+}
+
+/** 块 div 自己名下有没有素材痕迹／素材徽标（只认直接子级） */
+function hasMaterialMark(div: HTMLElement): boolean {
+    for (const child of div.children) {
+        if (child.classList.contains("prog-material-trace") || child.classList.contains("prog-material-mark")) return true;
+    }
+    return false;
+}
+
+/** 文档级「已入 N 槽」胶囊挂到面包屑行尾的壳里（摘抄胶囊右边，markMaterialTag 自己排）。不是摘抄卡的面上本来没有壳：
+ *  先拼一个，胶囊没挂上（这篇的内容没进过槽）就把壳撤掉，不留空壳。回：壳里现在有没有胶囊 */
+async function attachMaterialTag(surface: ReviewSurface, rootID: string): Promise<boolean> {
+    const session = surface.session;
+    const mounted = revTagMounts.get(session);
+    if (!mounted || mounted.blockID !== surface.blockID) return false;
+    const shell = mounted.shell?.isConnected ? mounted.shell : ensureShell(surface, mounted);
+    if (!shell) return false;
+    // 摘抄卡的壳是 mountRevTag 拼的（里面有摘抄胶囊），留着；别的卡这个壳只为素材胶囊而拼
+    const shellOnlyForMaterial = !mounted.attrs?.[PDIGEST_CTIME];
+    await markMaterialTag({ element: shell, block: { rootID } });
+    if (revTagMounts.get(session) !== mounted || !shell.isConnected) return false;   // 等内核这会儿面翻了卡、壳被重绘拿掉了：这一轮作废
+    const has = !!shell.querySelector(".prog-material-tag");
+    if (!has && shellOnlyForMaterial) {
+        shell.remove();
+        mounted.shell = null;
+    }
+    return has;
+}
+
+/** 把出场链那几样痕迹挂到卡面盖上。fresh=换了卡（或者这张卡头一回），全部重打；false=同一张卡、面里的内容动了，只把缺了的补回来 */
+async function applyReviewFaceMarks(surface: ReviewSurface, rec: RevFaceMark, fresh: boolean): Promise<void> {
+    const session = surface.session;
+    const doc = rec.doc;
+    const cover = session.querySelector<HTMLElement>("[data-flashcard-face]");
+    if (!doc || !cover) return;
+    const still = () => revFaceMarks.get(session) === rec && rec.el.getAttribute(FACE_LOCATE_ATTR) === rec.blockID;
+    // 浮条总开关关着：什么都不打（账留着，开关拨回来内容动一轮就补上）。面上已经挂着的痕迹跟普通编辑器里一样留到内核重绘
+    if (initProgFloatBtnsDisable.get()) return;
+    const { kind, bookID, markBookID } = marksOfDoc(doc.attrs, doc.rootID);
+    // ① 摘抄痕迹：摘抄文档的卡只清不打
+    if (markBookID) await ensureDigestMarks(cover, markBookID, still);
+    else clearDigestMarks({ wysiwyg: { element: cover } });
+    if (!still()) return;
+    // ② 素材痕迹、写作书片的素材徽标、「已入 N 槽」胶囊
+    const blocks = cover.querySelectorAll<HTMLElement>("div[data-node-id]");
+    const missing = blocks.length !== rec.blockCount
+        || rec.traced.some(id => { const div = cover.querySelector<HTMLElement>(`[data-node-id="${id}"]`); return !div || !hasMaterialMark(div); })
+        || (rec.materialTag && !revTagMounts.get(session)?.shell?.querySelector(".prog-material-tag"));
+    if (!fresh && !missing) return;
+    await markMaterialTraces({ block: { rootID: doc.rootID }, wysiwyg: { element: cover } });
+    if (!still()) return;
+    if (kind === "piece" && bookID && progStorage.peekBookInfo(bookID)?.writing) markMaterials({ wysiwyg: { element: cover } });
+    else cover.querySelectorAll(".prog-material-mark").forEach(m => m.remove());
+    rec.blockCount = cover.querySelectorAll("div[data-node-id]").length;
+    rec.traced = Array.from(cover.querySelectorAll<HTMLElement>("div[data-node-id]"))
+        .filter(hasMaterialMark)
+        .map(div => div.getAttribute("data-node-id") ?? "")
+        .filter(Boolean);
+    rec.materialTag = await attachMaterialTag(surface, doc.rootID);
+}
+
+/** 换了卡：问这篇文档的身份，打一遍痕迹 */
+async function markReviewFace(surface: ReviewSurface, attrs: Record<string, string> | null): Promise<void> {
+    const session = surface.session;
+    const rec: RevFaceMark = {
+        blockID: surface.blockID, el: surface.el, doc: null,
+        blockCount: session.querySelectorAll("[data-flashcard-face] div[data-node-id]").length,
+        traced: [], materialTag: false,
+    };
+    revFaceMarks.set(session, rec);
+    try {
+        const doc = await reviewCardDoc(surface.blockID, attrs);
+        if (!doc || revFaceMarks.get(session) !== rec) return;    // 问不回来这一轮不打；等内核这会儿面清场了（收尾、开了内嵌编辑器）
+        rec.doc = doc;
+        await applyReviewFaceMarks(surface, rec, true);
+    } catch (error) {
+        debugLog("digestmark", `复习面上打痕迹出错 block=${surface.blockID}: ${error}`, "progressive");
+    }
+}
+
+/** 同一张卡、面里的内容动了：痕迹缺了的补回来，不再问内核 */
+function repairReviewFaceMarks(surface: ReviewSurface): void {
+    const rec = revFaceMarks.get(surface.session);
+    if (!rec || rec.blockID !== surface.blockID || !rec.doc) return;
+    void applyReviewFaceMarks(surface, rec, false)
+        .catch(error => debugLog("digestmark", `复习面上补痕迹出错 block=${surface.blockID}: ${error}`, "progressive"));
+}
+
+/** 这个编辑器是不是「从复习卡上点铅笔弹出来的编辑浮窗」：内核给它挂了 data-flashcard-source-editor——块面板的 element
+ *  （app/src/card/flashcardV2Session.ts「edit-source」分支 new BlockPanel 以后挂）和多块卡源对话框的 element 都挂。
+ *  别的块面板（块引浮窗、反链浮窗）没有这个属性 */
+function isReviewSourceEditor(protyle: IProtyle | null | undefined): boolean {
+    const el = protyle?.element;
+    return !!(el && typeof el.closest === "function" && el.closest("[data-flashcard-source-editor]"));
+}
+
+/** 复习卡的铅笔编辑浮窗（出场链调）：内核拿块面板装，里面是个真 Protyle，可根上没有 data-id，isEditor 认不出，出场链到那儿
+ *  就回了（fc390 实测：浮窗里的块一个痕迹都没有）。给它打上出场链给文档打的那几样：摘抄痕迹、素材痕迹、写作书片的素材徽标；
+ *  文档身份按卡源块所在的文档算。摘抄文档的卡不打摘抄痕迹（卡片零痕迹）；浮窗没有标题区，「已入 N 槽」胶囊不挂。
+ *  3.8 及更早的复习界面没有铅笔；3.9.0 模式不到 v2-active 也不动 */
+async function markReviewSourceEditor(protyle: IProtyle): Promise<void> {
+    try {
+        if (!(await isV2Active())) return;
+        const rootID = protyle?.block?.rootID ?? "";
+        if (!rootID) return;
+        const attrs = ((await siyuan.getBlockAttrs(rootID).catch(() => null)) ?? null) as Record<string, string> | null;
+        if (!attrs) return;
+        const { kind, bookID, markBookID } = marksOfDoc(attrs, rootID);
+        if (markBookID) await markDigests(protyle, markBookID);
+        await markMaterialTraces(protyle);
+        if (kind === "piece" && bookID && progStorage.peekBookInfo(bookID)?.writing) markMaterials(protyle);
+    } catch (error) {
+        debugLog("digestmark", `复习卡的铅笔编辑浮窗里打痕迹出错 root=${protyle?.block?.rootID ?? ""}: ${error}`, "progressive");
+    }
 }

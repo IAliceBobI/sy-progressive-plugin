@@ -5,10 +5,12 @@
 // 渲染器与注册在 tailCardRender.ts（重量层）。
 import { siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
+import { withV2 } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { countDueCards } from "../../sy-tomato-plugin/src/libs/flashApi";
 import { pieceTailCard } from "../../sy-tomato-plugin/src/libs/stores";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { rollerDebtSummary } from "./roller";
-import { findDocByIal, getDocIalDigestDirUnder, getDocIalDigestDirHub } from "./progData";
+import { findDocByIal, getDocIalDigestDir, getDocIalDigestDirUnder, getDocIalDigestDirHub } from "./progData";
 import {
     TAIL_CARD_DOC_FLAG, buildTailCardBlockMD, buildTailCardContent,
     isTailCardRegistered, TailCardBlockData,
@@ -73,16 +75,39 @@ export async function capsuleTodayText(): Promise<string> {
     return text;
 }
 
-/** 附属卡到期数（双夹并查，查不建——渲染路径零建夹副作用；refreshDue 同口径） */
+/** 附属卡到期数（三夹并查：主力夹＋书下夹＋总夹夹，查不建——渲染路径零建夹副作用；refreshDue 同口径）。
+ *  主力夹（digestdir#）是默认档的落点，跟全局档走：集中档挂摘抄总夹下、源文档下方档挂书下。以前只数书下夹
+ *  （digestdiru#）和总夹夹（digestdirh#）——那是「临时改落点」才建的两个夹——默认档的摘抄数不到、胶囊不出数。
+ *  升级前就有的老毛病，作者 12-16 定了修；老内核那条路一起改，是这场里作者点头的一处例外（3.8 上默认档也会出数了）。
+ *  三篇夹是同一篇文档时只数一次。三篇夹各挂各的（书下或摘抄总夹下），子树互不相交，相加不会把同一篇摘抄数两遍。
+ *  「同时有书下夹和主力夹的书，胶囊数两种、点开只开主力夹」（openBookCards 只认主力夹）不在这儿修。 */
 export async function capsuleBookDue(bookID: string): Promise<number> {
     const hit = dueCache.get(bookID);
     if (hit && Date.now() - hit.t < CAPSULE_TTL) return hit.due;
-    const dueOf = async (id: string) => id ? ((await siyuan.getTreeRiffDueCards(id))?.unreviewedCount ?? 0) : 0;
+    // 思源 3.9.0 新机制（v2-active）数到期走新接口 countDueCards（这篇加子孙文档，和老接口同范围）：
+    // 官方界面做的卡、新接口制的卡旧接口数不到，胶囊上没有到期数（对表实测）。3.8 及更早照原来那句原样走
+    // （设计 02 的 96 行）。新路查不成按 0 算：调用它的渲染路径不接错，老路查不成也是 0（旧封装吞错回 undefined）
+    const dueOf = async (id: string) => {
+        if (!id) return 0;
+        return withV2(
+            async () => {
+                try {
+                    return await countDueCards({ docID: id });
+                } catch (e) {
+                    debugLog("prog.tailcard", `附属卡到期数没数出来 dir=${id}: ${e}`, "progressive");
+                    return 0;
+                }
+            },
+            async () => (await siyuan.getTreeRiffDueCards(id))?.unreviewedCount ?? 0,
+        );
+    };
+    const main = await findDocByIal(getDocIalDigestDir(bookID));
     const under = await findDocByIal(getDocIalDigestDirUnder(bookID));
     const hub = await findDocByIal(getDocIalDigestDirHub(bookID));
     let due = 0;
-    if (under) due += await dueOf(under);
-    if (hub && hub !== under) due += await dueOf(hub);
+    for (const id of new Set([main, under, hub])) {
+        if (id) due += await dueOf(id);
+    }
     dueCache.set(bookID, { t: Date.now(), due });
     return due;
 }

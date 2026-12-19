@@ -105,9 +105,17 @@ export async function deleteBlocks(ids: string[]): Promise<any> {
   });
 }
 
-/** 清文档闪卡（内核 removeDoc 不清 riff，删片前先行——deleteAllPieces 同语义） */
+/** 清文档闪卡（内核 removeDoc 不清 riff，删片前先行——deleteAllPieces 同语义）。
+ *  请求体=deckID 空串 + blockIDs（块号）。内核这两个字段都必填：原先发的 {ids} 在参数校验就被拒
+ *  （「Field [deckID] is required」），老书转目录成书时片卡从来没清成过，连后面那句删片也被跳过。
+ *  空卡包号=从所有卡包里移除这些块的卡（3.8.12 实测：列表项、超级块、复习过的卡、一次带多个块号都撤得掉）。
+ *  ⚠空数组不发：这版内核上 removeRiffCards 收到空的块号列表等于全删旧卡包的卡（3.9.0 的兼容层
+ *  不按块号过滤，kernel/flashcard/legacy_compat.go 的 RemoveLegacyQuickCards）。
+ *  回包的 data 是 null（不带回卡包信息），这里不读它。新旧内核通用、不分流——这是「3.8 及更早一行不变」
+ *  的唯一例外（作者点头：修的是本来就不通的功能，施工备忘第 1 节「拍过板的补充」）。 */
 export async function removeRiffCards(ids: string[]): Promise<void> {
-  await call("/api/riff/removeRiffCards", { ids });
+  if (!ids?.length) return;
+  await call("/api/riff/removeRiffCards", { deckID: "", blockIDs: ids });
 }
 
 // ============ □2 结构树（structure）新增：移动/预检/尾块端点 ============

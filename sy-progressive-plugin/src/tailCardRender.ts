@@ -7,11 +7,15 @@
 // （同动作跨入口同语义）；选中类动作（摘抄/制卡/收集）不上卡——归宿=快捷键+浮条（拍板）。
 // 防御守卫：闪卡预览宿主（.card__block，浮条先例 ProgressiveBtn.ts 同判法）同源渲染时
 // 隐全部动作钮与胶囊，只留静态头（防复习现场点「下一片」搅局）。
+// 思源 3.9.0 的新复习界面不跑官方的自绘块渲染：注册时顺手装卡面通道（番茄 libs/cardFaceRender），由它来调同一个 render；
+// 新卡面根也带 .card__block，renderCard 里那道守卫照常命中，卡面上还是降级样子。
+import type { EventBus } from "siyuan";
 import { icon, siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
 import { events } from "../../sy-tomato-plugin/src/libs/Events";
 import { pieceTailCard } from "../../sy-tomato-plugin/src/libs/stores";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
+import { installCardFaceRenderer } from "../../sy-tomato-plugin/src/libs/cardFaceRender";
 import { HtmlCBType } from "./constants";
 import { prog } from "./Progressive";
 import { digestProgressiveBox } from "./DigestProgressiveBox";
@@ -30,6 +34,8 @@ import {
 /** 最小注册面接口（siyuan 类型声明无 customBlockRenders，结构化窄化避免 as any 满天飞） */
 export interface CustomBlockPlugin {
     customBlockRenders?: Record<string, unknown>;
+    /** 插件的事件总线：卡面通道的订阅挂在它上面，随总线销毁失效 */
+    eventBus: EventBus;
 }
 
 export function registerTailCardRender(plugin: CustomBlockPlugin): void {
@@ -40,6 +46,9 @@ export function registerTailCardRender(plugin: CustomBlockPlugin): void {
         },
     };
     markTailCardRegistered(true); // 建卡通道（tailCardAppend 轻量层）的支持判据
+    // 传渐进自己整张 customBlockRenders：片尾卡和回访留言卡（visit-note）都经卡面通道画。同一条总线只装一次，
+    // 订阅挂在自己这条总线上、随它销毁失效，返回值不用接
+    installCardFaceRenderer(plugin.eventBus, plugin.customBlockRenders);
 }
 
 // ============ 动作表（与浮条同链同语义；data-act 供 e2e 定位） ============

@@ -1,4 +1,4 @@
-import { IEventBusMap, IProtyle, Lute, Plugin } from "siyuan";
+import { IEventBusMap, IProtyle, Lute, Plugin, type EventBus } from "siyuan";
 import { NewLute, siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { ReviewKey, PdigestReviewKey, parseReview } from "./reviewQueue";
 import { applyReviewAction, schedSubmenuItems } from "./reviewMenu";
@@ -8,12 +8,16 @@ import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { DigestBuilder } from "./digestUtils";
 import { blockIconMenu, digestmenu, wholeDigestMenu, reviewSchedMenu, revisitRhythmMenu, windowOpenStyle } from "../../sy-tomato-plugin/src/libs/stores";
 import { winHotkey } from "../../sy-tomato-plugin/src/libs/winHotkey";
+import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
 import { verifyKeyProgressive, lastVerifyResult } from "../../sy-tomato-plugin/src/libs/user";
 import { kind, openDigestSubrank, show, toggleFreeFloat, digOpen, expanded, collapseFloatBar, freeFloatOff, cardHostProtyle, forceCardHostFloatBar, noteID, zIndexPlus } from "./ProgressiveBtn";
 import { cardModeFor, type DigestIntent } from "./digestCardMode";
 import { PDIGEST_CTIME, DATA_NODE_ID } from "../../sy-tomato-plugin/src/libs/gconst";
 import { collectSelectedBlocks, coverItemsUnderRange } from "../../sy-tomato-plugin/src/libs/selection";
 import { expandDigestSelection } from "./flashCardChannel";
+import { event2combo } from "../../sy-tomato-plugin/src/libs/hotkeyCap";
+import { isEventBusAlive } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { activeReviewSurface, isReviewV2UI } from "../../sy-tomato-plugin/src/libs/reviewSurface";
 
 export const digest渐进阅读摘抄模式 = winHotkey("⌥z", "渐进阅读摘抄模式", "iconProgScissors", () => tomatoI18n.渐进阅读摘抄模式)
 export const digest执行摘抄 = winHotkey("⇧⌥Z", "执行摘抄", "iconProgScissors", () => tomatoI18n.执行摘抄)
@@ -26,6 +30,140 @@ export const digest执行摘抄并断句 = winHotkey("⇧⌥X", "执行摘抄并
 // 且 AIBox 开关关着的 keymap 扫描看不见——须靠 winHotkey globalThis 注册表告警兜底）
 export const digest执行摘抄留档 = winHotkey("⌥⇧⌘P", "执行摘抄留档", "iconProgArchive", () => tomatoI18n.执行摘抄留档)
 export const digest执行摘抄背诵 = winHotkey("⌥⌘8", "执行摘抄背诵", "iconProgRecite", () => tomatoI18n.执行摘抄背诵)
+
+// ==================== ⌥Z 撞上思源 3.9.0 新内置的「创建分组挖空」 ====================
+// 思源 3.9.0 把 ⌥Z 默认给了新内置的「创建分组挖空」（app/src/constants.ts:694 的 editor.insert.flashcardClozeCards）。
+// 编辑器里选着字按 ⌥Z，内核自己的按键处理先做挖空——选区被改成 ==高亮==、多出一张卡——然后 stopPropagation
+// （app/src/protyle/wysiwyg/keydown.ts:2204-2212），窗口层插件的命令收不到，渐进的摘抄模式不出来；没选区再按才出来
+// （对表第 63 行）。两版内核的默认键位表只多了这一条带键位的，两个插件登记的键位里只有渐进这个 ⌥Z 撞上。
+// 作者定的是撞上的时候渐进优先、跟升级前一个样。做法：在 window 上用捕获阶段挂一条 keydown（思源的窗口层监听在冒泡阶段，
+// app/src/boot/globalEvent/event.ts:274；捕获阶段 window 最先收到，赶在编辑器那一条前面），四个条件都成立才拦下：
+//   ① 键位表里有这条挖空键（3.9.0 起才有；3.8 及更早这条监听什么都不做）；
+//   ② 这次按的正是这条挖空键；
+//   ③ 这一下按的也是「渐进阅读摘抄模式」现在绑的键（含用户在快捷键设置里改过的自定义键；用户把渐进的键改开了
+//      就不拦，⌥Z 留给思源）；
+//   ④ 按键落在编辑器里，并且选区没收拢（思源只在不收拢的选区上挖空，app/src/protyle/toolbar/index.ts:473 的 range.collapsed；
+//      选区收拢的思源自己不抢，照原路走）。
+// 拦下以后跑摘抄模式命令回调的同一个出口（enterDigestMode）、preventDefault、stopImmediatePropagation。
+// 代价：装了渐进的用户想用思源的 ⌥Z 挖空，得去快捷键设置里把其中一边改开。
+// 比键复用番茄的 event2combo（libs/hotkeyCap.ts）：它把按键写成「⌃⌥⇧⌘+主键」的串，跟思源快捷键设置面板往键位表里
+// 写键串的 getKeymapString 一字不差（app/src/config/tabs/keymapUi.ts:563-594，v3.8.12 同），所以跟键位表里的键串直接比。
+
+/** 这条监听记在 window 上：插件重载是整轮重跑顶层声明，模块级变量换成新的，上一轮挂的监听函数只有从这里才找得回来摘掉 */
+const CLOZE_GUARD_KEY = "__syDigestClozeGuard";
+/** 渐进命令在键位表里的命名空间（思源按插件名分：keymap.plugin.<插件名>.<langKey>） */
+const PROGRESSIVE_PLUGIN_NAME = "sy-progressive-plugin";
+
+/** 键位表里一条键位现在生效的键（可以不止一个），照内核的 getKeymapBindings（app/src/util/keymapBindings.ts:32-41）：
+ *  带 bindings 的取 bindings.keys；否则 custom 是非空串才生效——"" 是用户把它删了。
+ *  非 Mac 上内核把键串里的 ⌃ 当 ⌘ 认（同文件 normalizeShortcutKey：⌃D 是禁用、其余把 ⌃ 换成 ⌘ 再排成 ⌥⇧⌘ 的序），
+ *  这里跟着捋一遍，才跟 event2combo 写出来的串对得上（它在非 Mac 上把 Ctrl 记成 ⌘） */
+function activeBindings(item: unknown): string[] {
+    if (!item || typeof item !== "object") return [];
+    const entry = item as { custom?: unknown; bindings?: { version?: unknown; keys?: unknown } };
+    let keys: string[];
+    if (entry.bindings) {
+        if (entry.bindings.version !== 1 || !Array.isArray(entry.bindings.keys)) return [];
+        keys = entry.bindings.keys.filter((k): k is string => typeof k === "string" && k.length > 0);
+    } else {
+        keys = typeof entry.custom === "string" && entry.custom ? [entry.custom] : [];
+    }
+    if (!events.isMac) {
+        keys = keys.map((key) => {
+            if (!key.startsWith("⌃")) return key;
+            if (key === "⌃D") return "";
+            return key.replace("⌘", "").replace("⌃", "⌘").replace("⌘⇧", "⇧⌘").replace("⌘⌥⇧", "⌥⇧⌘").replace("⌘⌥", "⌥⌘");
+        }).filter(Boolean);
+    }
+    return [...new Set(keys)];
+}
+
+/** 这一下按键该不该拦给渐进：上面四个条件。纯函数，环境从参数进（单测好摆各种局面） */
+export function shouldDigestTakeClozeKey(event: Pick<KeyboardEvent, "isComposing" | "repeat"> & Partial<KeyboardEvent>, env: {
+    clozeKeymap?: unknown;     // window.siyuan.config.keymap.editor.insert.flashcardClozeCards
+    digestKeymap?: unknown;     // window.siyuan.config.keymap.plugin["sy-progressive-plugin"]["渐进阅读摘抄模式"]
+    digestDefault: string;      // 键位表里没有渐进这条时，回落代码里的默认键
+    hasSelection: boolean;      // 按键落在编辑器里、而且选区没收拢
+}): boolean {
+    // 输入法组字中、长按重复的那几下，内核自己不抢挖空（keydown.ts:2204 的 !event.repeat && !event.isComposing），照原路走
+    if (event.isComposing || event.repeat) return false;
+    const combo = event2combo(event as KeyboardEvent);
+    if (!combo) return false;
+    if (!activeBindings(env.clozeKeymap).includes(combo)) return false;
+    // 渐进那条现在绑的键，口径同内核发插件命令（app/src/command/shortcutRuntime.ts:72-73）：键位表里有它的条目用条目，没有才用命令自己的键
+    if (!activeBindings(env.digestKeymap ?? { custom: env.digestDefault }).includes(combo)) return false;
+    return env.hasSelection;
+}
+
+type ClozeGuard = (event: KeyboardEvent) => void;
+
+/** onload 装上那条监听时记下的卸载函数：插件卸载（含停用、重载）时摘掉，见 DigestProgressiveBox.onunload */
+let uninstallClozeGuard: (() => void) | null = null;
+
+/** 装上这条监听。enterDigestMode = 摘抄模式命令回调的同一个出口；bus = 渐进自己的事件总线，用它认插件卸载、停用
+ *  （思源销毁总线）。同一个 window 只挂一条：重载再装时先把上一轮那条摘掉。返回的函数手动卸。 */
+export function installDigestClozeGuard(enterDigestMode: () => void, bus: EventBus | null): () => void {
+    const win = window;
+    const holder = win as unknown as Record<string, unknown>;
+    const previous = holder[CLOZE_GUARD_KEY];
+    if (typeof previous === "function") win.removeEventListener("keydown", previous as ClozeGuard, true);
+    const handler: ClozeGuard = (event) => {
+        const target = event.target as Element | null;
+        const inEditor = !!target && typeof target.closest === "function" && !!target.closest(".protyle-wysiwyg");
+        let hasSelection = false;
+        if (inEditor) {
+            const selection = win.getSelection?.();
+            hasSelection = !!selection && !selection.isCollapsed && selection.rangeCount > 0;
+        }
+        let take = false;
+        try {
+            const keymap = (win as unknown as {
+                siyuan?: { config?: { keymap?: { editor?: { insert?: Record<string, unknown> }; plugin?: Record<string, Record<string, unknown>> } } };
+            }).siyuan?.config?.keymap;
+            take = shouldDigestTakeClozeKey(event, {
+                clozeKeymap: keymap?.editor?.insert?.flashcardClozeCards,
+                digestKeymap: keymap?.plugin?.[PROGRESSIVE_PLUGIN_NAME]?.[digest渐进阅读摘抄模式.langKey],
+                digestDefault: digest渐进阅读摘抄模式.m,
+                hasSelection,
+            });
+        } catch (error) {
+            debugLog("digest", `判 ⌥Z 该不该拦给渐进出错，这次放行: ${error}`, "progressive");
+        }
+        if (!take) return;
+        // 兜底：插件卸载、停用以后思源销毁了总线，正常卸载（DigestProgressiveBox.onunload）已经把这条监听摘了；
+        // 万一有人绕过卸载直接停用，撞上的时候看一眼，总线不活着就自己摘掉、放行
+        if (bus && !isEventBusAlive(bus)) {
+            win.removeEventListener("keydown", handler, true);
+            if (holder[CLOZE_GUARD_KEY] === handler) delete holder[CLOZE_GUARD_KEY];
+            return;
+        }
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        try {
+            enterDigestMode();
+        } catch (error) {
+            // 事件已经拦下了，思源的挖空不会做；摘抄模式自己出错只记日志，不能冒回浏览器
+            debugLog("digest", `拦下 ⌥Z 以后进摘抄模式出错: ${error}`, "progressive");
+        }
+    };
+    holder[CLOZE_GUARD_KEY] = handler;
+    win.addEventListener("keydown", handler, true);
+    return () => {
+        win.removeEventListener("keydown", handler, true);
+        if (holder[CLOZE_GUARD_KEY] === handler) delete holder[CLOZE_GUARD_KEY];
+    };
+}
+
+/** 这一下「再摘抄」是不是在思源 3.9.0 新复习界面的卡面上点出来的（片尾卡上那颗钮，data-act="redigest"）。
+ *  钮是 tailCardRender 建的，调 digestModeToggle 时不带元素，只能自己找触发的那一颗：鼠标点的，指针正悬在它上面；
+ *  键盘触发的，焦点在它上面。都找不到（触摸屏之类）退一步看页面上有没有露着的新复习面。
+ *  3.8 及更早页面上没有新复习面，恒 false */
+function redigestOnReviewCard(): boolean {
+    const sel = '.prog-tailcard__btn[data-act="redigest"]';
+    const btn = document.querySelector<HTMLElement>(`${sel}:hover`) ?? document.querySelector<HTMLElement>(`${sel}:focus`);
+    if (btn) return isReviewV2UI(btn);
+    return !!activeReviewSurface();
+}
 
 /**
  * □11 入口统一（设计共识 2）：⌥Z/右键/块图标「渐进阅读摘抄模式」全收——三态（含自由态）
@@ -52,6 +190,16 @@ class DigestProgressiveBox {
         const overCard = show.get() && kind.get() && zIndexPlus.get() && noteID.get() === host?.block?.rootID;
         if (host && !overCard) {
             void forceCardHostFloatBar();
+            return;
+        }
+        // 思源 3.9.0 的新复习界面：这颗「再摘抄」是在卡面上点的（卡面里开着内嵌编辑器的话，上面已经认出宿主、走放行出场了）。
+        // 卡面不是编辑器，浮条出了场也只能挂在后台文档上——子排的动作是照当前编辑器的选区做的，点了等于拿后台文档
+        // 的选区去摘抄，复习面上什么也不出。所以不动后台文档的浮条，提示一句：先点一下卡面上的内容块（点进去就是
+        // 内嵌编辑器），再点「再摘抄」。文案暂借现成的「请先点击一个内容块」，专门的一句要加词条（tomatoI18n 不归这次改）。
+        // 分屏时旁边普通编辑器里的片尾卡照原路走，不因为另一边开着复习面被拦（看的就是点的那颗钮在不在复习面里）。
+        // 3.8 及更早页面上没有新复习面，这个判断恒 false，一行不变
+        if (!host && redigestOnReviewCard()) {
+            void siyuan.pushMsg(tomatoI18n.请先点击一个内容块);
             return;
         }
         this.enterDigestMode();
@@ -115,12 +263,23 @@ class DigestProgressiveBox {
         }
     }
 
+    onunload(): void {
+        // ⌥Z 守卫挂在 window 上，插件对象销毁不会带走它：卸载（含停用、重载）时摘掉
+        uninstallClozeGuard?.();
+        uninstallClozeGuard = null;
+    }
+
     async onload(plugin: Plugin, settings: TomatoSettings) {
         this.plugin = plugin;
         this.settings = settings;
         this.lute = NewLute();
         this.singleTab = new SingleTab(this.plugin);
         await verifyKeyProgressive()
+        // 思源 3.9.0 把 ⌥Z 默认给了内置的「创建分组挖空」：编辑器里选着字按 ⌥Z，拦下来给摘抄模式（见文件头那一段）。
+        // 卸载函数记到模块级，onunload 摘
+        uninstallClozeGuard = installDigestClozeGuard(() => {
+            this.enterDigestMode();
+        }, this.plugin.eventBus);
         this.plugin.addCommand({
             langKey: digest渐进阅读摘抄模式.langKey,
             langText: digest渐进阅读摘抄模式.langText(),

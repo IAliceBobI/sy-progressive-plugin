@@ -7,6 +7,8 @@ import { OpenSyFile2 } from "../../sy-tomato-plugin/src/libs/docUtils";
 import { getProgressivePluginInstance } from "../../sy-tomato-plugin/src/libs/globals";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { PDIGEST_CTIME } from "../../sy-tomato-plugin/src/libs/gconst";
+import { withV2 } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { isCardBlock } from "../../sy-tomato-plugin/src/libs/flashCardMark";
 import { notifyFleetChanged } from "./fleetNotify";
 import { findDocByIal, getDocIalDigestDir, parseBookIDFromCtime } from "./progData";
 import { digestStateOf, digestStateIcon, DigestState } from "./digestState";
@@ -218,11 +220,22 @@ async function digestStateBadgeOf(
         const think = (thinkRows.map(r => r?.value).find(v => v && v !== "done")) ?? "";
         let cardInSet = false;
         if (bookID) {
-            const dirID = await findDocByIal(getDocIalDigestDir(bookID));
-            if (dirID) {
-                const cards = await siyuan.getTreeRiffCardsAll(dirID);
-                cardInSet = cards.some(c => c.id === docID);
-            }
+            // 思源 3.9.0 新机制（v2-active）：这篇摘抄自己是不是卡，直接问内核（isCardBlock 只认这一个块）。
+            // 升级前是「取整夹的卡、再看这篇在不在里面」——按树查卡的旧接口在 3.9.0 上只回夹这一篇自己的块、
+            // 不含子文档，老判断在新机制下恒不显「背诵中」（对表实测）。顺手治了「摘抄不在主力夹里恒不显」。
+            // 3.8 及更早照原来那段原样走：老路问的是另一个旧接口，口径不一样，不能像 digestBadgeStore 那处
+            // 直接换成认卡的函数（设计 02 的 67 行）。新路问不成抛错，由外层 try 接住=不出状态行、菜单照开
+            cardInSet = await withV2(
+                () => isCardBlock(docID),
+                async () => {
+                    const dirID = await findDocByIal(getDocIalDigestDir(bookID));
+                    if (dirID) {
+                        const cards = await siyuan.getTreeRiffCardsAll(dirID);
+                        return cards.some(c => c.id === docID);
+                    }
+                    return false;
+                },
+            );
         }
         const state = digestStateOf("", think, cardInSet);
         if (state === "review") return null; // 复访态由有键标题行自带（iconClock 在 items 内）

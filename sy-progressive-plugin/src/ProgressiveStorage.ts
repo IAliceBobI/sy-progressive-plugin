@@ -1,7 +1,7 @@
 import { siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import * as constants from "./constants";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
-import { Plugin } from "siyuan";
+import { Plugin, type IWebSocketData } from "siyuan";
 import * as utils from "../../sy-tomato-plugin/src/libs/utils";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { ensureAnchoredDoc, findDocByIal, getDocIalProgData, getDocIalDigestDir, getDocIalDigestDirUnder, getDocIalDigestDirHub, getDocIalDigestHub, getDocIalFreeDigestDir, getDocIalNoteBox, getDocIalNoteDir, getDocIalReadLog, getDocIalWords } from "./progData";
@@ -10,6 +10,31 @@ import type { ReadingOrder } from "./roller";
 import { volOwnerMap, type VolEntry } from "./volIndex";
 import { osFs } from "../../sy-tomato-plugin/src/libs/globals";
 import { events } from "../../sy-tomato-plugin/src/libs/Events";
+
+/** 删插件存储文件；文件本来就不在也算删掉了。
+ *  思源 3.9.0 起插件基类的 removeData 回包不是 0 就抛错（app/src/plugin/index.ts 的 writePluginStorage），内核删一个
+ *  不存在的路径回 404「path does not exist」（kernel/api/file.go 的 removeFile）。新书的卷表、索引文件本来就没建过，
+ *  一删就抛——加书、重新分片、删书都停成半截（加书写到「加书失败，请重试」，书文档却已经打上书标和只读；管理书目里
+ *  删书提示「操作失败」，索引文件留在盘上）。3.8 及更早的 removeData 不看回包、照样清缓存、照常兑现，所以这里只在
+ *  抛出来的错 code 是 404 时当已经删掉，回包照内核的原样交出（跟 3.8.12 那时兑现的是同一个回包）；别的错
+ *  （410 插件已卸载、403 只读或发布、400 存储名不合法）照旧往外抛，缓存不动。删成了、本来就不在，这两种都把内存里
+ *  这一份清掉（3.8.12 的 removeData 回调就是这么做的）。 */
+export async function removeDataIfPresent(plugin: Plugin, storageName: string): Promise<IWebSocketData> {
+    const forget = () => {
+        if (plugin.data) delete plugin.data[storageName];
+    };
+    try {
+        const resp = await plugin.removeData(storageName);
+        forget();
+        return resp;
+    } catch (e) {
+        if ((e as { code?: unknown } | null)?.code === 404) {
+            forget();
+            return e as IWebSocketData;
+        }
+        throw e;
+    }
+}
 
 export class ProgressiveStorage {
     private plugin: Plugin;
@@ -697,10 +722,11 @@ export class ProgressiveStorage {
     }
 
     /** 清卷表（盘+内存缓存+映射段）。复审 P2：loadVolTable 回写缓存后，删表不清缓存=同
-     *  session 残留 stale；dir 书重加为 single 也走此清残留（防 heal 误补 dirMode） */
+     *  session 残留 stale；dir 书重加为 single 也走此清残留（防 heal 误补 dirMode）。
+     *  新书、单篇书本来就没有卷表文件：经 removeDataIfPresent 删，3.9.0 上内核回 404 不抛 */
     async clearVolTable(bookID: string) {
         delete this.plugin.data[ProgressiveStorage.volTableFileKey(bookID)];
-        await this.plugin.removeData(ProgressiveStorage.volTableFileKey(bookID));
+        await removeDataIfPresent(this.plugin, ProgressiveStorage.volTableFileKey(bookID));
         if (this.volOwnerTask) await this.volOwnerTask;
         this.replaceVolOwnerSeg(bookID, []);
     }
@@ -745,7 +771,8 @@ export class ProgressiveStorage {
         // □1 目录书删书顺删卷表（键形状不过书键谓词，残留无害但清理干净；
         // 复审 P2：内存缓存同步清——loadVolTable 回写缓存后删盘不清缓存=同 session stale）
         await this.clearVolTable(bookID);
-        return this.plugin.removeData(bookID);
+        // 索引文件可能本来就没建过（期3 手动分片书索引恒空）：经 removeDataIfPresent 删，没有也不抛
+        return removeDataIfPresent(this.plugin, bookID);
     }
 
     /** 期3 手动分片书：索引恒空。自动书转手动时清旧索引（petal 文件+内存缓存）；
@@ -754,7 +781,7 @@ export class ProgressiveStorage {
     async clearBookIndex(bookID: string) {
         delete this.plugin.data[bookCacheKey(bookID)];
         delete this.booksInfos()[bookCacheKey(bookID)]; // 历史污染键顺手清（removeIndex 同款）
-        return this.plugin.removeData(bookID);
+        return removeDataIfPresent(this.plugin, bookID);
     }
 
     async loadBookIndexIfNeeded(bookID: string): Promise<string[][]> {

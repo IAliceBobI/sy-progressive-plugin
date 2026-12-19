@@ -3,17 +3,22 @@
 // （编辑器与官方复习双入口、一本账）。纯函数核在 readCurveCore.ts（单测直入，
 // 本文件链 helper 拉 .svelte 进不了 vitest——分层红线）。
 //
-// ⚠️ riff 3.9.0 v2 重写预警：本文件对 riff 的一切读写收口在 setReadingDues/
-// getReadingCardStates 两函数（内部=batchSetRiffCardsDueTimeByBlockID/
-// getRiffCardsByBlockIDs，块 ID 语义）。3.9.0 换「设置到期时间」（CardID 语义）+
-// flashcard-review-* 事件驱动时只动这层：setReadingDues 按 CardID 重写、巡查
-// 从轮询升事件=删定时器加订阅。
+// ⚠️ riff 3.9.0 适配：本文件对 riff 的读卡、改到期收口在 setReadingDues / getReadingCardStates 两个函数。
+// 思源 3.9.0 新机制（isV2Active）下走番茄的 flashApi（按卡号、毫秒），3.8 及更早照旧走老接口
+// （batchSetRiffCardsDueTimeByBlockID / getRiffCardsByBlockIDs，块 ID 语义）。摘卡 removeReadingCards
+// 不换（带内置卡包限定的旧接口只摘得到自家卡）。建卡的加卡前查卡、首评的回包、被额度挡掉的首评怎么补，
+// 见 buildReadingCard / reviewPendingReadingCards。
 import { Constants } from "siyuan";
 import { siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { dailyQuota, readCurveSweepMins, readCurveTakeover, pieceAutoCard, readCurveReadingPoint, readCurvePlainDocs, readCurvePiece, readCurveMaterial, readCurveDigest, readCurveCadMaterial, readCurveCadDigest, readCurveCadReadingPoint, readCurveCadPlain } from "../../sy-tomato-plugin/src/libs/stores";
 import { MarkKey, PDIGEST_CTIME, TEMP_CONTENT } from "../../sy-tomato-plugin/src/libs/gconst";
+import { isV2Active, noteWriteRejected, withV2 } from "../../sy-tomato-plugin/src/libs/flashMode";
+import { preAddCheck, queryCardsByBlocks, reviewHardThenSetDue, setDueByBlocksSpread, THREE_SWITCHES_ON, toLegacyCards, v2Call, ymdHmsToMs, type FlashCard, type PreAddCheck } from "../../sy-tomato-plugin/src/libs/flashApi";
+import { activeReviewSurface, currentCardBlockID, isReviewSurfaceEditing, type ReviewSurface } from "../../sy-tomato-plugin/src/libs/reviewSurface";
+import { pressSkip } from "../../sy-tomato-plugin/src/libs/cardUtils";
+import { NewNodeID } from "../../sy-tomato-plugin/src/libs/globals";
 import { progStorage } from "./ProgressiveStorage";
 import * as constants from "./constants";
 import { lockWithLease } from "./lockLease";
@@ -35,20 +40,252 @@ import {
 } from "./readCurveCore";
 import { statusLineOf } from "./readCurveText";
 
-// ============ 3.9.0 迁移层（riff 读写唯一收口） ============
+// ============ 3.9.0 迁移层（riff 读卡、改到期的唯一收口） ============
 
-/** 阅读卡批量改 due（blockID 语义；3.9.0 迁移=按 CardID 重写） */
-export async function setReadingDues(dues: { id: string; due: string }[]): Promise<void> {
+/** 阅读卡批量改 due。3.9.0 新机制：到期串先换成毫秒，走 flashApi.setDueByBlocksSpread（默认口径——暂停、
+ *  搁置中的卡不改期，回在 skipped 里；这个函数本来就不回结果，调用方不用管）；改完多一步后手
+ *  skipShownCardIfPushedLater（新复习界面里正开着的卡被推到将来就替用户按一下跳过；卡面在编辑的不按、记下来，
+ *  下一轮巡查开头补——retryDeferredSkip）。opts.leaveShownEditing 只有巡查排到期传：卡面在编辑就不排露着的那一块
+ *  （dropShownEditing）。3.8 及更早：原样 */
+export async function setReadingDues(dues: { id: string; due: string }[], opts?: { leaveShownEditing?: boolean }): Promise<void> {
     if (!dues.length) return;
-    await siyuan.batchSetRiffCardsDueTimeByBlockID(dues);
+    await withV2(
+        async () => {
+            // 同一个块出现多次留最后一条（和 setDueByBlocksSpread 自己的规矩一致）
+            const dueOf = new Map<string, number>();
+            for (const d of dues) dueOf.set(d.id, ymdHmsToMs(d.due));
+            // 3.9.0 巡查排到期：卡面正在编辑的话，露着的这一块这一轮不排（见 dropShownEditing）
+            if (opts?.leaveShownEditing) await dropShownEditing(dueOf);
+            if (!dueOf.size) return;
+            const r = await setDueByBlocksSpread([...dueOf].map(([blockID, dueMs]) => ({ blockID, dueMs })));
+            try {
+                await skipShownCardIfPushedLater(r.changed, dueOf);
+            } catch (e) {
+                // 到期已经改成了：后头这一步出错，不让它把成的说成败的
+                debugLog("readcurve", `skip shown card fail: ${e}`, "progressive");
+            }
+        },
+        () => siyuan.batchSetRiffCardsDueTimeByBlockID(dues),
+    );
+}
+
+/** 内核在会话队列回包里「现算」出来的跳过理由：卡存着的状态还是没处理，只是这一会儿排不出来了
+ *  （kernel/flashcard/daily_limits.go:246-269、session.go:802）。别的理由（user、dueChanged…）是真跳过 */
+const DERIVED_SKIP_REASONS = new Set(["no-longer-eligible", "preset-daily-limit"]);
+
+/** 一条会话队列回包：这张卡「还没被用户处理过」吗。存着的状态没动过回 queued（shown 这个值官方从来不写，
+ *  内核认它，一并算）；到期被我们推到将来的卡回 skipped + 现算的理由，也算没处理过；评过分回 reviewed、
+ *  用户跳过回 skipped + user——这两种，还有标了稍后编辑（edit-later）、没见过的理由，都算处理过 */
+function sessionCardUntouched(q: any): boolean {
+    const status = q?.sessionCard?.status;
+    if (status === "queued" || status === "shown") return true;
+    return status === "skipped" && DERIVED_SKIP_REASONS.has(q?.sessionCard?.skipReason);
+}
+
+/** 这块的卡在面上这个会话里是不是「还没被用户处理过」。认不出来一律回 false——面上没有会话号（插件重载后、
+ *  下一次翻卡之前）、新接口查不到这块的卡、取队列出错（v2Call 传输层出错照旧往外抛，由调用处接）。
+ *  cards=调用方已经查过这块的卡就传进来，不再查一遍 */
+async function sessionCardIsUntouched(surface: ReviewSurface, blockID: string, cards?: FlashCard[]): Promise<boolean> {
+    if (!surface.sessionID) return false;
+    const ids = new Set((cards ?? (await queryCardsByBlocks([blockID], THREE_SWITCHES_ON)).get(blockID) ?? []).map(c => c.cardID));
+    if (!ids.size) return false;
+    const resp = await v2Call("/api/flashcard/getSessionQueue", { sessionID: surface.sessionID });
+    if (resp.code !== 0) return false;
+    const queue: any[] = Array.isArray(resp.data?.cards) ? resp.data.cards : [];
+    return queue.some(q => ids.has(q?.card?.id) && sessionCardUntouched(q));
+}
+
+/** 巡查排到期以前：卡面里开着内嵌编辑器的话，露着的这一块这一轮不排（从这批里拿掉）。不能只靠后手补：排期一改，
+ *  他退出编辑再点评分内核就拒（卡露面以后排期被改过就不让评，kernel/flashcard/review.go:148-149），而「退出编辑」
+ *  本身不触发巡查，补按（retryDeferredSkip）赶不上他紧接着的那一下评分——真实例验收量到两回：点「继续复习」退出编辑
+ *  再评分，红字、会话当场收尾、评分没记上。不排的话排期没动、评分照常；下一轮巡查到期和目标还不一样、自然会再排进来，
+ *  那时不在编辑就照常改期＋当场按跳过。
+ *  拿不准（页面上没有面、停在收尾面、不在编辑、看不出露的是哪块、读页面出错）就一块不拿，照旧排。只在 v2-active 的新路上叫 */
+async function dropShownEditing(dueOf: Map<string, number>): Promise<void> {
+    const surface = activeReviewSurface();
+    if (!surface || surface.complete || !isReviewSurfaceEditing(surface)) return;
+    try {
+        const current = await currentCardBlockID();
+        // 读块号这一步页面可能变（读到空隔 16 毫秒会重读一遍）：这会儿退出编辑了就照旧排
+        if (current && isReviewSurfaceEditing(surface)) dueOf.delete(current);
+    } catch (e) {
+        debugLog("readcurve", `shown editing block lookup fail (this block scheduled as planned): ${e}`, "progressive");
+    }
+}
+
+/** 上一回改到期时正开着的卡被推到了将来、可当时卡面在编辑、没替用户按跳过：记下这一批里推到将来的块和时刻，
+ *  每一轮巡查一开头先补这一下（retryDeferredSkip）。不能就这么算了：用户退出编辑以后这张卡还留在面上，他一点评分
+ *  内核就拒——卡露面以后排期被改过就不让评（kernel/flashcard/review.go:148-149）；而巡查排到期只在到期和目标不一样时
+ *  才排，后面哪一轮都不会再动它、也就不会再走到 skipShownCardIfPushedLater。只在 v2-active 的新路上写 */
+let skipDeferred: { blocks: string[]; at: number } | null = null;
+
+/** 补按上一回没按的那下跳过（巡查一开头调；全程不抛）。和当场按（skipShownCardIfPushedLater）是同一套确认，多一条
+ *  「到期还在将来」（「再推一次」把到期拉回现在的，这张卡今天还要出来，不按）：
+ *  · 这张卡还露着、卡面还在编辑 → 接着等，记录留着；
+ *  · 露着、不在编辑了、到期还在将来、内核说它在会话里还没被处理过 → 按一下跳过，记录作废；
+ *  · 别的情形（页面上没有面了、停在收尾面、露着的已经不是这张卡、到期不在将来了、内核说它处理过了、确认的这几趟里
+ *    页面翻走了、按了没按动）→ 记录作废，不再补。
+ *  查卡、取队列出错（请求传不出去）：不知道是哪种情形，记录留着，下一轮巡查再补 */
+async function retryDeferredSkip(): Promise<void> {
+    const rec = skipDeferred;
+    if (!rec || !(await isV2Active())) return;
+    try {
+        const surface = activeReviewSurface();
+        if (!surface || surface.complete) { skipDeferred = null; return; }
+        if (isReviewSurfaceEditing(surface)) return;
+        const current = await currentCardBlockID();
+        if (!current || !rec.blocks.includes(current)) { skipDeferred = null; return; }
+        const cards = (await queryCardsByBlocks([current], THREE_SWITCHES_ON)).get(current) ?? [];
+        const nowMs = Date.now();
+        // 暂停、搁置中、优先级是「暂停」的卡本来就不在会话里，不算；剩下的得都在将来（改到期是一块上的卡一起改）
+        const live = cards.filter(c => !(c.suspended || c.buriedUntil > nowMs || c.priority === "paused"));
+        if (!live.length || !live.every(c => c.due > nowMs)) { skipDeferred = null; return; }
+        if (!(await sessionCardIsUntouched(surface, current, cards))) { skipDeferred = null; return; }
+        if ((await currentCardBlockID()) !== current) { skipDeferred = null; return; }
+        if (isReviewSurfaceEditing(surface)) return;
+        skipDeferred = null;
+        const ok = await pressSkip();
+        debugLog("readcurve", `shown card ${current} pushed later (left while editing ${dueStamp(new Date(rec.at)).slice(8, 14)}) → skip ${ok ? "sent" : "unavailable"}`, "progressive");
+    } catch (e) {
+        debugLog("readcurve", `deferred skip fail (kept for next sweep): ${e}`, "progressive");
+    }
+}
+
+/** 改完到期的一步后手（只在 v2-active 的新路上调，里面经 flashApi）：新复习界面里正开着的那张卡要是被
+ *  这一批推到了将来，它在会话里就评不了分了——实测接着评分内核回「flashcard schedule changed after the
+ *  card was shown」，用户看到红字；官方自己给当前卡「设置到期时间」做的也是跳过它、翻到下一张
+ *  （app/src/card/flashcardV2Session.ts:2297 skipManagedSessionCards）。这里照做：按一下「跳过」。三道确认：
+ *  ① 页面上露着的新界面面里，当前卡（currentCardBlockID）在这一批「真改到」的块里，新到期在将来——到期
+ *     拉回现在的（「再推一次」）这张卡今天还要出来，不翻；没有新界面的面（3.8 的页面）、收尾面不翻；
+ *  ② 内核确认这张卡在会话里还没被用户处理过（sessionCardIsUntouched）。光看页面不够：巡查有一回正好在
+ *     用户刚评分后跑（cardflip 巡查里对账刚评的那张卡、给它排下一个到期），翻页那一瞬页面上还留着旧卡的
+ *     样子、currentCardBlockID 的面包屑一步还会答旧卡所在文档的号，而 pressSkip 点了没反应会重试一秒
+ *     （cardUtils.ts pressSkipV2），等界面翻过去，跳掉的就是下一张；
+ *  ③ 等确认的这两趟请求里页面没翻走（再读一眼还是这张）；
+ *  ④ 卡面里没开着内嵌编辑器（取到面看一眼、按以前再看一眼）。开着＝用户点了卡面正文、正在改字，这一轮不动这张卡：
+ *     pressSkip 会先替他点「继续复习」（保存、退出编辑）再跳过。记下这一批推到将来的块（skipDeferred），只记日志；
+ *     用户退出编辑以后的下一轮巡查先补这一下（retryDeferredSkip）。
+ *  pressSkip 回 false（内嵌编辑器退不出去、这种卡型没有排期钮）到此为止，只记日志 */
+async function skipShownCardIfPushedLater(changed: string[], dueOf: Map<string, number>): Promise<void> {
+    const now = Date.now();
+    const pushed = new Set(changed.filter(id => (dueOf.get(id) ?? 0) > now));
+    if (!pushed.size) return;
+    const surface = activeReviewSurface();
+    if (!surface || surface.complete) return;
+    if (isReviewSurfaceEditing(surface)) {
+        // 这会儿还不知道露着的是哪张：把这一批推到将来的块都记下，补的时候再对
+        skipDeferred = { blocks: [...pushed], at: now };
+        debugLog("readcurve", "shown card pushed later → card face editing, skip left to a later sweep", "progressive");
+        return;
+    }
+    const current = await currentCardBlockID();
+    if (!current || !pushed.has(current)) return;
+    if (!(await sessionCardIsUntouched(surface, current))) return;
+    if ((await currentCardBlockID()) !== current) return;
+    if (isReviewSurfaceEditing(surface)) {
+        skipDeferred = { blocks: [current], at: now };
+        debugLog("readcurve", `shown card ${current} pushed later → card face editing, skip left to a later sweep`, "progressive");
+        return;
+    }
+    skipDeferred = null;
+    const ok = await pressSkip();
+    debugLog("readcurve", `shown card ${current} pushed later → skip ${ok ? "sent" : "unavailable"}`, "progressive");
 }
 
 /** 查块集 riff 卡现状（块→卡列表。⚠内核对无卡块也补占位条目（riffCardID 零值 ""，
  *  flashcard.go GetFlashcardsByBlockIDs）——Map 必含全部请求 id，孤儿判定只能按
- *  riffCard/riffCardID 过滤（本文件 .some(s => s.riffCard) 范式），keys() 语义恒错） */
+ *  riffCard/riffCardID 过滤（本文件 .some(s => s.riffCard) 范式），keys() 语义恒错）。
+ *  3.9.0 新机制：flashApi.queryCardsByBlocks 带三开关（暂停、搁置中的卡也回得来，升级前旧接口的
+ *  列表里这些都在；官方界面上制的卡也在——老接口只看得见内置卡包里的），整体过 toLegacyCards 换回
+ *  老形状（riffCard: {due, lastReview, reps, state}），下游按 lastReview 判「评过没有」的地方都不用改；
+ *  没卡的块放一个空数组。3.8 及更早：原样 */
 async function getReadingCardStates(blockIDs: string[]): Promise<Map<string, GetCardRetBlock[]>> {
     if (!blockIDs.length) return new Map<string, GetCardRetBlock[]>();
-    return siyuan.getRiffCardsByBlockIDs(blockIDs);
+    return withV2(
+        async () => {
+            const legacy = await toLegacyCards([...(await queryCardsByBlocks(blockIDs, THREE_SWITCHES_ON)).values()].flat());
+            const ret = new Map<string, GetCardRetBlock[]>();
+            for (const id of blockIDs) ret.set(id, []);
+            for (const c of legacy) {
+                const list = ret.get(c.id) ?? [];
+                list.push(c);
+                ret.set(c.id, list);
+            }
+            return ret;
+        },
+        () => siyuan.getRiffCardsByBlockIDs(blockIDs),
+    );
+}
+
+// ============ 3.9.0：被每日额度挡掉的首评，下一轮巡查补评（见 reviewPendingReadingCards） ============
+
+/** 「首评还没做成」标记的块属性名。buildReadingCard 在 3.9.0 新机制下建卡时和身份键一起写上，意思是
+ *  「这张阅读卡是插件自己建的，它的首评（尾链那次评分）还没确认做成」。尾链评成了、转去收编了、清键了、
+ *  补评完了、用户自己先评了分，都拿掉。只在 v2-active 下写：3.8 及更早的块上永远没有它，也就永远不会被补评 */
+const READCARD_PENDING_KEY = "custom-prog-readcard-pending";
+/** 键的水位线离现在不到这么久的不补：刚建的卡尾链 1 秒后才评，巡查正好撞在这个窗口里别评第二遍 */
+const PENDING_MIN_AGE_MS = 30_000;
+/** 补评的兜底间隔（毫秒），两处用：① 被「今天的名额用完」挡掉以后，排期预设一直没动也隔这么久再试一回（撤销评分
+ *  这类变化闸看不出来，见 quotaStillBlocked）；② 改到期那几步请求出过错以后，这么久以内整个补评这一步跳过 */
+const PENDING_RETRY_MS = 30 * 60_000;
+/** 内核拒评分时的原话：今天的每日新卡额度用完了（kernel/flashcard/review.go:190；3.8 及更早的内核没有这句） */
+const DAILY_LIMIT_RE = /daily limit has been reached/;
+/** 被挡以后多久之内再被挡不重读排期预设清单（一轮里连着建好几张都被挡时省请求） */
+const QUOTA_REREAD_GAP_MS = 10_000;
+
+let pendingRetryAfterMs = 0;   // 补评出过错（请求传不出去，不是额度拒绝）以后下次可以试的时刻（毫秒；0=不限）
+let quotaToastDay = "";        // 「今日闪卡名额用完」已经提示过的日子（YYYYMMDD）
+/** 被「今天的名额用完」挡过的记录：什么时候、哪个日子（YYYYMMDD）、当时排期预设清单的样子（presetFingerprint；
+ *  null=那一下没读出来）。补评每轮拿它比，见 quotaStillBlocked；建卡尾链首评、补评评成了就清掉 */
+let quotaBlocked: { at: number; day: string; presets: string | null } | null = null;
+
+const dayOf = (d: Date) => dueStamp(d).slice(0, 8);
+
+/** 排期预设清单的「样子」：每份预设的「实体号@修订号」排成一串。用户在官方界面存过一次预设（调每日额度就是存），
+ *  修订号就变——fc390 实测把预设原样再存一遍也变。读不出来（传输出错、code≠0、回包里没有清单）回 null，不抛 */
+async function presetFingerprint(): Promise<string | null> {
+    try {
+        const resp = await v2Call("/api/flashcard/listEntities", { entityType: "schedulerPreset", options: { limit: 1000, offset: 0 } });
+        if (resp.code !== 0 || !Array.isArray(resp.data?.entities)) return null;
+        return (resp.data.entities as any[]).map(e => `${e?.entityID}@${e?.revisionID}`).sort().join("|");
+    } catch {
+        return null;
+    }
+}
+
+/** 这一轮补评要不要先歇着（只在真有卡要补的时候问）。上一回被「今天的名额用完」挡掉以后，排期预设没动过、也没换日子，
+ *  内核那边的每日用量就没变（kernel/flashcard/daily_limits.go：当天正常评分里新卡的张数，对预设的 newLimit），再发评分
+ *  也是白发。所以：换了日子、离被挡满了兜底的半小时、被挡那会儿没记下预设的样子（下一轮照常试，再被挡就记下）——都
+ *  照常试；现在读到的预设清单和被挡那会儿不一样（用户照提示把额度调大了）——照常试；一样才歇这一轮（只多一个读请求，
+ *  不发评分请求）。这一会儿清单读不出来：认不出，先不试，下一轮再读。
+ *  回 null＝照常试；回一句话＝这一轮歇着（写日志用） */
+async function quotaStillBlocked(now: Date): Promise<string | null> {
+    const blocked = quotaBlocked;
+    if (!blocked) return null;
+    if (now.getTime() - blocked.at >= PENDING_RETRY_MS) return null;
+    if (dayOf(now) !== blocked.day) return null;
+    const presets = await presetFingerprint();
+    if (presets === null) return "quota unknown: preset list unreadable";
+    if (blocked.presets === null || presets !== blocked.presets) return null;
+    return `quota unchanged since ${dueStamp(new Date(blocked.at)).slice(8, 14)}`;
+}
+
+/** 首评被「今天的名额用完」挡掉：记下这时候排期预设清单的样子（下一轮补评拿它比，见 quotaStillBlocked；10 秒内刚被挡过
+ *  一回的不重读），提示一次（每个日子一次）。建卡尾链和补评共用。提示发不出去不影响别的 */
+async function noteFirstReviewQuotaBlocked(where: string, reason: string): Promise<void> {
+    const now = new Date();
+    if (!quotaBlocked || now.getTime() - quotaBlocked.at >= QUOTA_REREAD_GAP_MS || dayOf(now) !== quotaBlocked.day) {
+        quotaBlocked = { at: now.getTime(), day: dayOf(now), presets: await presetFingerprint() };
+    }
+    debugLog("readcurve", `first review blocked by daily limit (${where}): ${reason}`, "progressive");
+    const day = dayOf(now);
+    if (day === quotaToastDay) return;
+    quotaToastDay = day;
+    try {
+        await siyuan.pushMsg(tomatoI18n.今日闪卡名额用完, 4000);
+    } catch (e) {
+        debugLog("readcurve", `quota toast fail: ${e}`, "progressive");
+    }
 }
 
 /** 摘阅读卡（QUICK 牌组限定防误删用户手动卡；片已删的孤儿被内核校验拒=无害滞留） */
@@ -178,14 +415,24 @@ export async function getReadingCards(): Promise<{ cards: CurvePlanCard[]; keyed
     return { cards, keyed };
 }
 
-/** 清身份键（块存在性过滤——attributes 索引延迟窗口内死块行发事务会 txerr 弹窗） */
-async function clearKeysSafe(ids: string[]) {
-    if (!ids.length) return;
+/** 块存在性过滤（attributes 索引延迟窗口内死块行还在，对着它发事务会 txerr 弹窗） */
+async function liveBlockIDs(ids: string[]): Promise<string[]> {
     const alive = new Set(((await siyuan.sql(
         `select id from blocks where id in (${ids.map(id => `'${id}'`).join(",")}) limit 10000000`)) as any[] ?? []).map(r => r.id));
-    const live = ids.filter(id => alive.has(id));
+    return ids.filter(id => alive.has(id));
+}
+
+/** 清身份键（块存在性过滤见 liveBlockIDs）。3.9.0 新机制下顺手把「首评还没做成」的标记一起清掉
+ *  （标记只在这个模式下写，老内核的块上没有它，不多写这一笔） */
+async function clearKeysSafe(ids: string[]) {
+    if (!ids.length) return;
+    const live = await liveBlockIDs(ids);
     if (!live.length) return;
-    await siyuan.batchSetBlockAttrs(live.map(id => ({ id, attrs: { [READCARD_KEY]: "" } as any })));
+    const clearPending = await isV2Active();
+    await siyuan.batchSetBlockAttrs(live.map(id => ({
+        id,
+        attrs: clearPending ? { [READCARD_KEY]: "", [READCARD_PENDING_KEY]: "" } as any : { [READCARD_KEY]: "" } as any,
+    })));
 }
 
 // ============ 目标集（各书「下一片」——调度同源函数现算） ============
@@ -522,12 +769,61 @@ async function reconcileGraduated(graduated: CurvePlanCard[]) {
  *  addRiffCards/review 会污染他人卡。
  *  尾链收尾回读 lastReview 反写身份键（水位线校准，review P1-2）：setTimeout 只保
  *  证至少 1s，主线程长任务可把 review 拖过「建卡+5s」余量 → isRated 误判真评分幽灵
- *  推进；校准后水位线恒=自家 review 实际时刻，晚于它的必为用户评分 */
+ *  推进；校准后水位线恒=自家 review 实际时刻，晚于它的必为用户评分。
+ *  3.9.0 新机制下多三样：挂键时多写一个「首评还没做成」的标记；加卡前先查这块上的卡记录、分四路
+ *  （块上已有活卡→转收编；卡被摘过→照旧加；卡源没了→先恢复再加；查不到→照旧加）；尾链首评回完整
+ *  回包，被「今天的名额用完」挡掉就提示一次、标记留着，下一轮巡查补评（reviewPendingReadingCards；额度调大了
+ *  下一轮就补，见 quotaStillBlocked） */
 export async function buildReadingCard(docID: string, due: string, opts?: { mode?: CurveMode; count?: number; freq?: VisitFreq }): Promise<void> {
     const keyOf = (ms: number) => formatReadCard({
         mode: opts?.mode ?? "daily", waterlineMs: ms, count: opts?.count ?? 0, graduated: false, freq: opts?.freq,
     });
-    await siyuan.setBlockAttrs(docID, { [READCARD_KEY]: keyOf(Date.now()) } as any);
+    const v2 = await isV2Active();
+    // 3.9.0 新机制：「首评还没做成」的标记和键一起写（下一轮巡查补评靠它认自家的卡，见 reviewPendingReadingCards）
+    await siyuan.setBlockAttrs(docID, v2
+        ? { [READCARD_KEY]: keyOf(Date.now()), [READCARD_PENDING_KEY]: "1" } as any
+        : { [READCARD_KEY]: keyOf(Date.now()) } as any);
+    // 3.9.0：加卡前先查这块上有没有卡记录（四路的判法在 01 的 2.3 第 5 条）。查不出来就不知道停在哪一步：
+    // 键已经写上了，清掉、这次不建，下一轮巡查再试（新路出错不回落老路；不这么写这个函数会半路抛出去，
+    // 巡查主 try 里一张片查失败整轮的后半截都不跑）。不是 v2-active：pre 是 null，四路都不进
+    let pre: PreAddCheck | null = null;
+    try {
+        pre = await withV2(() => preAddCheck([docID]), () => null);
+    } catch (e) {
+        debugLog("readcurve", `preAddCheck fail ${docID}: ${e}`, "progressive");
+        await clearKeysSafe([docID]);
+        return;
+    }
+    if (pre) {
+        // ① 块上已经有活卡（谁制的都算）：不加卡、不评分，转去收编——add/review 会污染别人的卡
+        if (pre.active.length) return adoptReadingCard(docID, due, opts);
+        // ③ 卡源没了（用户取消过制卡、块没了）：块不在的直接跳过，这次不建；块还在的先把卡源恢复回来再加卡
+        //   （不恢复的话卡是活的、卡源还是 orphaned，认卡的接口不认它，fc390 实测）。恢复不成：记日志、提示、清键，这次不建
+        for (const d of pre.deletedSource) {
+            if (!d.sourceAvailable) {
+                debugLog("readcurve", `build skip ${docID}: card source ${d.sourceID} gone (block missing)`, "progressive");
+                await clearKeysSafe([docID]);
+                return;
+            }
+            let resp: { code: number; msg: string } | null = null;
+            try {
+                resp = await v2Call("/api/flashcard/manageSourceLifecycle", {
+                    operationID: NewNodeID(), sourceID: d.sourceID, action: "restore", changedAt: Date.now(),
+                });
+            } catch (e) {
+                debugLog("readcurve", `restore card source fail ${docID} ${d.sourceID}: ${e}`, "progressive");
+            }
+            if (!resp || resp.code !== 0) {
+                if (resp) debugLog("readcurve", `restore card source fail ${docID} ${d.sourceID}: code=${resp.code} ${resp.msg ?? ""}`, "progressive");
+                await toastRestoreFailed();
+                await clearKeysSafe([docID]);
+                return;
+            }
+            debugLog("readcurve", `restored card source ${d.sourceID} for ${docID}`, "progressive");
+        }
+        // ② 卡被摘过、移除过（块和卡源都在）：不拦，下面老接口加卡时内核把它救活、重置成新卡——毕业后
+        //   「再来一轮」、毕业转档重建都靠这一路。④ 查不到任何卡记录：照旧建
+    }
     const added = await siyuan.addRiffCards([docID]);
     if (!added) {
         debugLog("readcurve", `addRiffCards null ${docID}`, "progressive");
@@ -537,7 +833,12 @@ export async function buildReadingCard(docID: string, due: string, opts?: { mode
     setTimeout(() => {
         void (async () => {
             try {
-                await siyuan.reviewRiffCardByBlockID(docID, 2);
+                // 3.9.0：换回完整回包的封装（请求一个字不变）——认门控报错；今天的名额用完了内核回 code:-1
+                const r = await siyuan.reviewRiffCardByBlockIDFull(docID, 2);
+                noteWriteRejected(r);
+                if (r.code !== 0 && DAILY_LIMIT_RE.test(r.msg ?? "")) await noteFirstReviewQuotaBlocked(`build ${docID}`, r.msg);
+                // 评成了＝额度这会儿有位置：把「被挡过」的记录清掉，下一轮巡查的补评不用再等
+                else if (r.code === 0) quotaBlocked = null;
                 // 打磨批（□3 备案项→□2 守卫）：1s 尾链窗内书级改档批已按新档重排过键
                 // freq 段（count≥1 还重排了 due），按建卡期快照覆写=改档丢单卡（自愈要等
                 // 下次事件）。正解=以当下键态重导出：改档已落的 freq/count 沿用，due 按
@@ -556,15 +857,174 @@ export async function buildReadingCard(docID: string, due: string, opts?: { mode
                 const states = await getReadingCardStates([docID]);
                 const lr = states.get(docID)?.at(-1)?.riffCard?.lastReview as unknown;
                 const ms = typeof lr === "number" ? lr : lr ? Date.parse(String(lr)) || 0 : 0;
-                if (ms > 0) await siyuan.setBlockAttrs(docID, {
-                    [READCARD_KEY]: st ? formatReadCard({ ...st, waterlineMs: ms }) : keyOf(ms),
-                } as any);
-                debugLog("readcurve", `card built ${docID} due=${dueFinal}${st ? " (freq-follow)" : ""}`, "progressive");
+                const tailAttrs: Record<string, string> = {};
+                if (ms > 0) tailAttrs[READCARD_KEY] = st ? formatReadCard({ ...st, waterlineMs: ms }) : keyOf(ms);
+                // 3.9.0：首评做成了，拿掉「首评还没做成」的标记；没做成（名额用完）的留着，下一轮巡查补评
+                if (r.code === 0 && v2) tailAttrs[READCARD_PENDING_KEY] = "";
+                if (Object.keys(tailAttrs).length) await siyuan.setBlockAttrs(docID, tailAttrs as any);
+                debugLog("readcurve", `card built ${docID} due=${dueFinal}${st ? " (freq-follow)" : ""}${r.code === 0 ? "" : ` (first review code=${r.code})`}`, "progressive");
             } catch (e) {
                 debugLog("readcurve", `build tail fail ${docID}: ${e}`, "progressive");
             }
         })();
     }, 1000);
+}
+
+/** 「阅读卡的闪卡数据没恢复成功」提示：每回建卡失败提示一次；但一轮巡查里连着好几张都恢复不成（内核那头
+ *  一直出错）只提示头一张，别一次弹一串 */
+let restoreFailToastAt = 0;
+async function toastRestoreFailed(): Promise<void> {
+    const now = Date.now();
+    if (now - restoreFailToastAt < 30_000) return;
+    restoreFailToastAt = now;
+    try {
+        await siyuan.pushMsg(tomatoI18n.阅读卡闪卡数据没恢复成功, 4000);
+    } catch (e) {
+        debugLog("readcurve", `restore toast fail: ${e}`, "progressive");
+    }
+}
+
+// ============ 补评（3.9.0：被每日额度挡掉的首评，巡查时补） ============
+
+/** 巡查里补评（只在 v2-active 下做，别的模式直接回）：建阅读卡的尾链那次首评要是被「今天的名额用完」挡掉了，
+ *  卡留在新卡、复习 0 次，以前的巡查没人再评它（块上有键就算「已有卡」，不再进建卡）。这里把它们的补上：
+ *  评一次「困难」（和老接口的 2 评出来一个样，fc390 实测），到期改回原处，键上的水位线校准成这次评分的时刻
+ *  （下轮巡查 isRated 才不会把它当成用户评的分）。认卡只认块上带「首评还没做成」标记的——有键、没人评过分的
+ *  卡不只有被挡掉的，还有收编进来的用户自己的卡，给那些评一个「困难」就是替用户评了分。
+ *  cards=这一轮在册的卡（巡查刚读的快照）；now=巡查的时刻。全程不抛：出错记日志，标记留着下轮再试。
+ *  被「今天的名额用完」挡过的，下一轮先过 quotaStillBlocked 那道闸：预设动了、换日子了就照常补 */
+export async function reviewPendingReadingCards(cards: CurvePlanCard[], now = new Date()): Promise<void> {
+    if (!(await isV2Active())) return;
+    const nowMs = now.getTime();
+    if (nowMs < pendingRetryAfterMs) {
+        // 上一轮改到期那几步请求出过错：半小时内整步跳过（额度被拒不走这里，走下面的闸）
+        debugLog("readcurve", `pending review skip (throttled ${Math.ceil((pendingRetryAfterMs - nowMs) / 60_000)}min)`, "progressive");
+        return;
+    }
+    let markedIDs: string[];
+    try {
+        const rows = (await siyuan.sql(
+            `select block_id from attributes where name='${READCARD_PENDING_KEY}' and value != '' limit 10000000`)) as any[] ?? [];
+        markedIDs = [...new Set((rows ?? []).map(r => String(r.block_id)))];
+    } catch (e) {
+        debugLog("readcurve", `pending review list fail: ${e}`, "progressive");
+        return;
+    }
+    if (!markedIDs.length) return;
+    const clear: string[] = [];
+    const inCards = new Set(cards.map(c => c.blockID));
+    const notLive = markedIDs.filter(id => !inCards.has(id));
+    if (notLive.length) {
+        // 带标记、却不在这一轮在册卡里的块：键还是活的留着（键在、卡查不到=孤儿行，巡查读卡那一步会清键、
+        // 连带清标记；接管关着时滤掉的非分片族也在这）；键没了（清场过）、或者已经是毕业档案（毕业摘卡以后
+        // 块就不在在册卡里了）——标记没用了，拿掉
+        const keyRows = (await siyuan.sql(
+            `select block_id, value from attributes where name='${READCARD_KEY}' and block_id in (${notLive.map(id => `'${id}'`).join(",")}) limit 10000000`)) as any[] ?? [];
+        const keyOf = new Map((keyRows ?? []).map(r => [String(r.block_id), String(r.value ?? "")]));
+        for (const id of notLive) {
+            const key = keyOf.get(id) ?? "";
+            if (!key || parseReadCard(key)?.graduated) clear.push(id);
+        }
+    }
+    const cands = cards.filter(c => markedIDs.includes(c.blockID));
+    if (!cands.length) { await clearPendingMarkers(clear); return; }
+    const picked: { c: CurvePlanCard; st: NonNullable<ReturnType<typeof parseReadCard>> }[] = [];
+    for (const c of cands) {
+        const st = parseReadCard(c.readcard);
+        // 用户自己已经评过分（① 对账刚处理过它）、键是毕业档案、键坏了：都不是「被挡掉的首评」
+        if (!st || st.graduated || isRated(c.readcard, c.lastReviewMs)) { clear.push(c.blockID); continue; }
+        // 刚建的卡：尾链 1 秒后才评，别撞车
+        if (nowMs - st.waterlineMs < PENDING_MIN_AGE_MS) continue;
+        picked.push({ c, st });
+    }
+    if (!picked.length) { await clearPendingMarkers(clear); return; }
+    // 额度闸：上一回被挡以后排期预设没动过、没换日子，这一轮不白发评分请求；该拿掉的标记照拿
+    const blocked = await quotaStillBlocked(now);
+    if (blocked) {
+        debugLog("readcurve", `pending review skip (${blocked})`, "progressive");
+        await clearPendingMarkers(clear);
+        return;
+    }
+    try {
+        const ids = picked.map(p => p.c.blockID);
+        // 认「自家的那张卡」：老接口只看得见内置卡包里的卡，取这个块上最后一张有卡号的——和尾链
+        // reviewRiffCardByBlockIDFull 挑的是同一张；这块上一张都没有就是卡被摘了、不是自家的，拿掉标记
+        const legacy = await siyuan.getRiffCardsByBlockIDs(ids);
+        const v2cards = await queryCardsByBlocks(ids, THREE_SWITCHES_ON);
+        const todo: { p: typeof picked[number]; cardID: string; dueMs: number }[] = [];
+        for (const p of picked) {
+            const ours = (legacy.get(p.c.blockID) ?? []).filter(s => !!s.riffCardID).slice().pop();
+            if (!ours?.riffCardID) { clear.push(p.c.blockID); continue; }
+            const card = (v2cards.get(p.c.blockID) ?? []).find(x => x.cardID === ours.riffCardID);
+            // 新接口查不到（卡源被取消、块没了）：交给巡查原有的孤儿判定；用户自己评过分（reps 不是 0）：不碰
+            if (!card || card.reps !== 0) { clear.push(p.c.blockID); continue; }
+            // 暂停、搁置中、优先级是「暂停」：用户自己按了暂停，这次不碰，标记留着
+            if (card.suspended || card.buriedUntil > nowMs || card.priority === "paused") continue;
+            todo.push({ p, cardID: card.cardID, dueMs: card.due > 0 ? card.due : nowMs });
+        }
+        const done: { p: typeof picked[number]; cardID: string }[] = [];
+        for (const t of todo) {
+            // 先把到期拉回 1 分钟前 → 评困难 → 到期改回原处（它现在的到期；到期在将来的新卡直接评分会被内核拒，fc390 实测）
+            try {
+                const r = await reviewHardThenSetDue(t.cardID, t.dueMs);
+                if (r.reviewed) { done.push(t); continue; }
+                if (DAILY_LIMIT_RE.test(r.reason ?? "")) {
+                    // 名额还没恢复：记下这时候排期预设的样子（下一轮拿它比，见 quotaStillBlocked）、提示一次，
+                    // 后面的也别白发
+                    await noteFirstReviewQuotaBlocked(`pending ${t.p.c.blockID}`, r.reason ?? "");
+                    break;
+                }
+                // 别的拒绝（卡不在正常复习里了之类）：这张不再补，拿掉标记，接着看下一张
+                debugLog("readcurve", `pending review rejected ${t.p.c.blockID}: ${r.reason ?? ""}`, "progressive");
+                clear.push(t.p.c.blockID);
+            } catch (e) {
+                // 改到期那两步出错（网络、内核）：不知道停在哪一步，标记都留着，半小时后再试
+                debugLog("readcurve", `pending review fail ${t.p.c.blockID}: ${e}`, "progressive");
+                pendingRetryAfterMs = Date.now() + PENDING_RETRY_MS;
+                break;
+            }
+        }
+        if (done.length) {
+            // 评成了＝额度这会儿有位置：把「被挡过」的记录清掉
+            quotaBlocked = null;
+            // 回读 lastReview，键的水位线改成这次评分的时刻、拿掉标记，一批一次写。回读失败就用现在这一刻当
+            // 水位线（它不早于评分时刻，下轮巡查就不会把这次补评当成用户评的分）
+            let after: Awaited<ReturnType<typeof queryCardsByBlocks>> | null = null;
+            try {
+                after = await queryCardsByBlocks(done.map(d => d.p.c.blockID), THREE_SWITCHES_ON);
+            } catch (e) {
+                debugLog("readcurve", `pending review reread fail (use now as waterline): ${e}`, "progressive");
+            }
+            const writes: { id: string; attrs: any }[] = [];
+            for (const d of done) {
+                const card = (after?.get(d.p.c.blockID) ?? []).find(x => x.cardID === d.cardID);
+                const ms = after ? (card?.lastReview ?? 0) : Date.now();
+                writes.push({
+                    id: d.p.c.blockID,
+                    attrs: ms > 0
+                        ? { [READCARD_KEY]: formatReadCard({ ...d.p.st, waterlineMs: ms }), [READCARD_PENDING_KEY]: "" }
+                        : { [READCARD_PENDING_KEY]: "" },
+                });
+            }
+            await siyuan.batchSetBlockAttrs(writes);
+        }
+        if (todo.length) {
+            debugLog("readcurve", `pending review done=${done.length} left=${todo.length - done.length} clear=${clear.length}`, "progressive");
+        }
+    } catch (e) {
+        // 查卡、读回包出错：这一轮什么都不动，标记留着下轮再试（已经评成的那几张的标记由下轮按 reps 认出来拿掉）
+        debugLog("readcurve", `pending review fail: ${e}`, "progressive");
+    }
+    await clearPendingMarkers(clear);
+}
+
+/** 只拿掉「首评还没做成」的标记，身份键不动（补评里「这张不用补了」的几种情形都用它；块存在性过滤的理由
+ *  同 clearKeysSafe） */
+async function clearPendingMarkers(ids: string[]) {
+    if (!ids.length) return;
+    const live = await liveBlockIDs(ids);
+    if (!live.length) return;
+    await siyuan.batchSetBlockAttrs(live.map(id => ({ id, attrs: { [READCARD_PENDING_KEY]: "" } as any })));
 }
 
 // ============ 巡查（幂等 diff：无 diff 零写零请求） ============
@@ -602,9 +1062,11 @@ export async function sweepReadCurve(reason: string, opts: { noCreate?: boolean 
             debugLog("readcurve", `sweep skip (${reason}): main lock held`, "progressive");
             return;
         }
-        try {
-            const now = new Date();
-            const { cards: cards0, keyed } = await getReadingCards();
+            try {
+                // 3.9.0：上一回改到期时卡面在编辑、没按的那下跳过先补上（用户退出编辑以后卡还留在面上，见 retryDeferredSkip）
+                await retryDeferredSkip();
+                const now = new Date();
+                const { cards: cards0, keyed } = await getReadingCards();
             // □5 pieceOnly 态过滤：对账/排程只见分片族；接管面残留行（清场失败遗留）
             // 不动——归接管开关管，重开接管时自愈。known（④ 防重建）仍用全量 cards0
             const cardsA = regime.adoptOthers ? cards0 : cards0.filter(c => isPieceFamily(c.kind));
@@ -623,6 +1085,9 @@ export async function sweepReadCurve(reason: string, opts: { noCreate?: boolean 
                     debugLog("readcurve", `rc count fail (lost ${revisits}, gate loose this round): ${e}`, "progressive");
                 }
             }
+            // 3.9.0：被每日额度挡掉的首评在这里补（① 对账以后、② 排到期以前；只在 v2-active 下做事，别的模式直接回；
+            // onload 那一轮也跑——它不建卡，只评以前建的）
+            await reviewPendingReadingCards(cardsA, now);
             // ② 目标集+③ diff（对账后世界态；已摘卡不再参与）。readcards=全量键行
             //    （素材首推池过滤+digest 建卡排除——含 g 毕业档案，review P0-1）；
             //    rcGateOpen=全局重现额度闸门（□2）
@@ -635,7 +1100,8 @@ export async function sweepReadCurve(reason: string, opts: { noCreate?: boolean 
                 targets, gateOpen, now, readable, rcGateOpen,
                 matRemaining: matUnread, // □4：素材写完出池+间隔传参的剩余量快照
             });
-            if (plan.setDue.length) await setReadingDues(plan.setDue);
+            // 3.9.0：卡面正在编辑就不排露着的那一块（dropShownEditing）——不排的话他退出编辑再评分内核不会拒
+            if (plan.setDue.length) await setReadingDues(plan.setDue, { leaveShownEditing: true });
             // setKey 先于 graduate 落键（g 终态先行，摘卡中断有 planSweep 毕业分支兜底）
             if (plan.setKey.length) {
                 await siyuan.batchSetBlockAttrs(plan.setKey.map(k => ({ id: k.id, attrs: { [READCARD_KEY]: k.value } as any })));
@@ -842,7 +1308,11 @@ export async function adoptReadingCard(blockID: string, due: string, opts?: { mo
     const value = formatReadCard({
         mode: opts?.mode ?? "grow", waterlineMs: Date.now(), count: opts?.count ?? 1, graduated: false, freq: opts?.freq,
     });
-    await siyuan.setBlockAttrs(blockID, { [READCARD_KEY]: value } as any);
+    // 3.9.0：收编的不是自家首评没做成的那种卡——块上要是还留着「首评还没做成」的标记（自家建的、首评被挡掉，
+    // 后来转成收编），拿掉，省得巡查再去补评
+    await siyuan.setBlockAttrs(blockID, await isV2Active()
+        ? { [READCARD_KEY]: value, [READCARD_PENDING_KEY]: "" } as any
+        : { [READCARD_KEY]: value } as any);
     await setReadingDues([{ id: blockID, due }]);
     debugLog("readcurve", `adopted ${blockID} → ${value} due=${due}`, "progressive");
     setTimeout(() => {
@@ -1377,6 +1847,33 @@ export interface ReadCurvePlanRow {
     dueMs: number | null;
 }
 
+/** 3.9.0 新机制：计划面板里「用户按了暂停」的阅读卡（块号集合）。看的是块上最后一张卡——和 getReadingCards 取到期的是
+ *  同一张。「暂停」认两种：按了暂停钮、暂停卡源（suspended）、优先级是「暂停」（priority=paused，官方界面卡菜单「优先级」
+ *  里的「暂停」档、夹或文档级的优先级策略都会落到卡上）——内核自己的默认复习范围也是这两种都不推
+ *  （kernel/flashcard/query_sql.go:485），和补评那里「用户自己按的」同口径（reviewPendingReadingCards）。搁置中的不算：
+ *  它到期还会回来，照旧带着到期尾巴列。只在 v2-active 下发这一个读请求（面板开一次查一次）——3.8 及更早的内核
+ *  没有暂停这回事，面板一行不动。查卡出错回空集、记日志：面板照常列，只是这一回不标暂停 */
+async function pausedReadingBlocks(blockIDs: string[]): Promise<Set<string>> {
+    const ret = new Set<string>();
+    if (!blockIDs.length || !(await isV2Active())) return ret;
+    try {
+        for (const [blockID, list] of await queryCardsByBlocks(blockIDs, THREE_SWITCHES_ON)) {
+            const card = list[list.length - 1];
+            if (card && (card.suspended || card.priority === "paused")) ret.add(blockID);
+        }
+    } catch (e) {
+        debugLog("readcurve", `plan paused read fail: ${e}`, "progressive");
+    }
+    return ret;
+}
+
+/** 暂停的阅读卡在面板上的状态行：原状态行去掉「 · N 天后」那截尾巴（暂停的卡不在排期里），开头的「✦」换成「已暂停」；
+ *  □6 放宽尾句照留。键读不出来（原状态行回 null）就只写「已暂停」 */
+function pausedStatusLineOf(readcard: string, nowMs: number, relaxedAt?: number): string {
+    const line = statusLineOf(readcard, null, nowMs, relaxedAt);
+    return line ? `${tomatoI18n.已暂停} · ${line.replace(/^✦\s*/, "")}` : tomatoI18n.已暂停;
+}
+
 export async function getReadCurvePlanRows(): Promise<{ active: ReadCurvePlanRow[]; graduated: ReadCurvePlanRow[] }> {
     const { cards, keyed } = await getReadingCards();
     const gradIDs = [...keyed.entries()].filter(([, v]) => parseReadCard(String(v ?? ""))?.graduated).map(([id]) => id);
@@ -1394,12 +1891,17 @@ export async function getReadCurvePlanRows(): Promise<{ active: ReadCurvePlanRow
         const ar = String((((await siyuan.getBlockAttrs(bid)) ?? {}) as any)[AUTORELAX_KEY] ?? "");
         if (/^\d{14}$/.test(ar)) relaxedOf.set(bid, parseStamp(ar));
     }
+    // 3.9.0：用户按了暂停的卡——行照列，状态行标「已暂停」、不带到期尾巴（pausedReadingBlocks）。到期的毫秒数照旧给，
+    // 条带和选日过滤还按它真实的到期走
+    const paused = await pausedReadingBlocks(cards.map(c => c.blockID));
     const active: ReadCurvePlanRow[] = cards.map(c => ({
         blockID: c.blockID,
         content: contentOf.get(c.blockID) ?? c.blockID,
         kind: c.kind,
         bookID: c.bookID,
-        status: statusLineOf(c.readcard, dueMsOf(c.due), nowMs, relaxedOf.get(c.bookID)) ?? `✦ ${tomatoI18n.阅读卡}`,
+        status: paused.has(c.blockID)
+            ? pausedStatusLineOf(c.readcard, nowMs, relaxedOf.get(c.bookID))
+            : statusLineOf(c.readcard, dueMsOf(c.due), nowMs, relaxedOf.get(c.bookID)) ?? `✦ ${tomatoI18n.阅读卡}`,
         dueMs: dueMsOf(c.due),
     }));
     // 死块行滤除（contentOf 查不到=块已删：面板不再示人，批量恢复对死块发事务=内核
