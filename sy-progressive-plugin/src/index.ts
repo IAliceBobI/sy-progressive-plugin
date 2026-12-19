@@ -1,4 +1,4 @@
-import { Dialog, Setting } from "siyuan";
+import { Dialog } from "siyuan";
 import { applyCardPathMode } from "./cardPathRender";
 import { openChangelogDialog } from "../../sy-tomato-plugin/src/libs/changelogDialog";
 import changelog2025 from "./changelog/2025.json";
@@ -347,7 +347,7 @@ export default class ThePlugin extends BaseTomatoPlugin {
 
     /** siyuan383 □3 多端热更：覆盖即自管（未覆盖=内核对他端每条 petal 写入自动整重载）。
      *  渐进版=共享刷值（Prog_SETTINGS 同落共享 store 键）+ 全局配置/皮肤重应用 + 数据
-     *  文件缓存刷新；保存方链路（Settings.svelte / 原生 Setting confirm）调同一方法。 */
+     *  文件缓存刷新；保存方链路（Settings.svelte 的「保存并关闭」）调同一方法。 */
     async onStorageHotReload(beforeCfg?: unknown) {
         const r = await syncSettingsFromDisk(this, STORAGE_Prog_SETTINGS, beforeCfg);
         if (r.changed.length) {
@@ -428,6 +428,14 @@ export default class ThePlugin extends BaseTomatoPlugin {
         });
         dm.add("1", () => { dialog.destroy() })
         dm.add("2", () => { unmount(d) })
+    }
+
+    // 思源自带的三个入口——顶栏「插件」菜单下半截的齿轮项、集市里的设置钮、独立设置
+    // 窗口——调的都是 openSetting()，开的是原生 Setting 面板。原生面板自 v5 □7（2026-08-26）
+    // 起不放条目，之前留着一个空的，点开一片空白（650189 2026-12-19 报）；这里直接接到
+    // 自绘面板。思源列不列齿轮项看两样：插件有没有 setting 对象、有没有覆写这个方法
+    openSetting() {
+        this.openSettings();
     }
 
     // 可见性期3 □3 复习计划面板：独立 Dialog 去重重开（settings 同款 DestroyManager 范式；
@@ -569,19 +577,6 @@ export default class ThePlugin extends BaseTomatoPlugin {
             hotkey: split就地断句.m,
             editorCallback: async (protyle) => { await splitInPlaceCommand(protyle).catch(() => { }); },
         });
-
-        this.setting = new Setting({
-            confirmCallback: async () => {
-                // await 落盘再热更：saveData 异步写被抢跑会掐断，文件保持旧值；
-                // □3 与钩子共用 onStorageHotReload（常规键不再整重载，结构性键兜底在内）。
-                // oldCfg 用 saveData 前落盘值——面板 bind 编辑保存前已进内存 cfg，快照内存
-                // =diff 恒空结构性漏判（review P0-1）；盘上才是编辑前值
-                const diskBefore = await this.loadData(STORAGE_Prog_SETTINGS);
-                await this.saveData(STORAGE_Prog_SETTINGS, this.settingCfg);
-                await this.onStorageHotReload(diskBefore);
-            }
-        });
-        // v5 □7：原生 Setting 面板不再放条目（与自绘设置面板两套并存易不一致，统一走顶栏齿轮 openSettings）
 
         this.addCommand({
             langKey: progSettingsOpenHK.langKey,
