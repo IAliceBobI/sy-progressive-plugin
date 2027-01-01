@@ -6787,6 +6787,44 @@ export class TomatoI18n extends TomatoI18nABC {
         }
     }
 
+    // ===== v3.40.0 可填档位 i18n（轻/常/冲按序号命名，不再按值猜；0=不限） =====
+
+    public 档位名(i: number) {
+        switch (this.lang) {
+            case "zh_CN": return ["轻", "常", "冲"][i] ?? "";
+            case "zh_CHT": return ["輕", "常", "衝"][i] ?? "";
+            case "en_US":
+            default: return ["Light", "Steady", "Burst"][i] ?? "";
+        }
+    }
+
+    public get 每日目标不限() {
+        switch (this.lang) {
+            case "zh_CN": return "每日目标：不限";
+            case "zh_CHT": return "每日目標：不限";
+            case "en_US":
+            default: return "Daily quota: unlimited";
+        }
+    }
+
+    public get 每日出片档位() {
+        switch (this.lang) {
+            case "zh_CN": return "每天出片档位";
+            case "zh_CHT": return "每天出片檔位";
+            case "en_US":
+            default: return "Daily slice quota";
+        }
+    }
+
+    public get 档位设置提示() {
+        switch (this.lang) {
+            case "zh_CN": return "三档各填一个数＝每本书每天最多推几片，舰队面板上点胶囊切换。填 0 就是不限：当天读完一片自动推下一片、不记欠债。改的正好是当前选中的那档，生效值跟着变。";
+            case "zh_CHT": return "三檔各填一個數＝每本書每天最多推幾片，艦隊面板上點膠囊切換。填 0 就是不限：當天讀完一片自動推下一片、不記欠債。改的正好是當前選中的那檔，生效值跟著變。";
+            case "en_US":
+            default: return "Set a number per tier = slices pushed per book per day; switch tiers from the fleet panel. 0 = unlimited: the next slice opens automatically and no debt is recorded. Editing the currently selected tier updates the active value too.";
+        }
+    }
+
     public get 未分片() {
         switch (this.lang) {
             case "zh_CN": return "未分片";

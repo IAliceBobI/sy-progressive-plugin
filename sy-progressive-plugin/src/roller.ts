@@ -109,6 +109,7 @@ export function pickNextBook(ro: ReadingOrder, readable: Set<string>): string | 
  *  回池=软出口。旧口径（手动书全量豁免、b 无上限）已退役 */
 export function fullBookIDsFrom(data: DayLogData, quota: number, exempt: Set<string>): Set<string> {
     const full = new Set<string>();
+    if (quota <= 0) return full; // 不限（v3.40.0）：没有「今天不再轮到你」的书
     for (const [id, reads] of Object.entries(data.b)) {
         if (!exempt.has(id) && reads >= quota) full.add(id);
     }
@@ -120,6 +121,7 @@ export function fullBookIDsFrom(data: DayLogData, quota: number, exempt: Set<str
  *  b<quota / 当日未轮到（b 缺键=0）保留豁免位（等价空集语义：未达量本不入 full，保留
  *  集合形态表达「收窄」而非「废除」）。quota 调用方现取——调档即按新档判（边界⑥） */
 export function manualExemptIDs(data: DayLogData, quota: number, manualBookIDs: string[]): Set<string> {
+    if (quota <= 0) return new Set(manualBookIDs); // 不限：手动书全豁免（与 fullBookIDsFrom 早退同口径）
     const exempt = new Set<string>();
     for (const id of manualBookIDs) {
         if ((data.b[id] ?? 0) < quota) exempt.add(id);
@@ -207,7 +209,8 @@ export function summarizeDebt(
     }
     const debt = histDebt + todayGapInDebt;
     // 绿=无欠债；红=欠债≥2×今日档位（连续两天颗粒未收即双倍欠债）；中间为黄
-    const state = debt === 0 ? "ok" : debt >= 2 * quotaToday ? "over" : "warn";
+    // （不限档 quotaToday=0：今天的缺口恒 0，只剩历史欠债——有就黄、不判红）
+    const state = debt === 0 ? "ok" : quotaToday > 0 && debt >= 2 * quotaToday ? "over" : "warn";
     return { readToday, quotaToday, debt, todayGap: Math.max(0, quotaToday - readToday), histDebt, totalRead: days.reduce((s, d) => s + d.read, 0), state };
 }
 
@@ -219,7 +222,7 @@ export function formatDaySummary(data: DayLogData, bookNames: { [bookID: string]
     const wTotal = Object.values(data.w ?? {}).reduce((s, n) => s + n, 0);
     const wParts = Object.entries(data.w ?? {}).map(([id, n]) => `${bookNames[id] || id}×${n}`);
     const wLine = wTotal ? ` · 写作 ${wTotal}${wParts.length ? ` —— ${wParts.join("、")}` : ""}` : "";
-    return `档位 ${data.q} · 已读 ${total}${parts.length ? ` —— ${parts.join("、")}` : ""}${wLine}${rc}`;
+    return `档位 ${data.q > 0 ? data.q : "不限"} · 已读 ${total}${parts.length ? ` —— ${parts.join("、")}` : ""}${wLine}${rc}`;
 }
 
 export function isFinished(point: number, indexLength: number): boolean {
@@ -305,7 +308,7 @@ export async function archiveBook(deps: RollerDeps, bookID: string): Promise<voi
 // ============ 生产侧实现（真实 siyuan/storage，□3 接线） ============
 
 import { siyuan } from "../../sy-tomato-plugin/src/libs/utils";
-import { dailyQuota } from "../../sy-tomato-plugin/src/libs/stores";
+import { dailyQuota, quotaLight, quotaNormal, quotaRush } from "../../sy-tomato-plugin/src/libs/stores";
 import { progStorage } from "./ProgressiveStorage";
 import * as constants from "./constants";
 import { loadBookStatuses } from "./bookStatus";
@@ -368,7 +371,7 @@ function makeRollerDeps(): RollerDeps {
         }
         const attrs = await siyuan.getBlockAttrs(blockID);
         const data = parseDayLogData(attrs?.[constants.PLOG_DATA] ?? "");
-        const quota = Number(dailyQuota.get()) || 3;
+        const quota = quotaNow();
         const manualIDs = Object.entries(progStorage.booksInfos())
             .filter(([, v]) => v.manualMode).map(([k]) => k);
         const v = fullBookIDsFrom(data, quota, manualExemptIDs(data, quota, manualIDs));
@@ -420,7 +423,7 @@ function makeRollerDeps(): RollerDeps {
             return new Set([...statuses].filter(([, s]) => s.status !== "ok").map(([id]) => id));
         },
         getTodayStr: todayStr,
-        getQuota: () => Number(dailyQuota.get()) || 3,
+        getQuota: quotaNow,
         findDayBlock: findDayBlockByDate,
         todaysFullIDs: todaysFullIDsImpl,
         readDayBlockData: async (blockID) => {
@@ -506,7 +509,7 @@ export async function rollerArchiveBook(bookID: string): Promise<void> {
 
 /** 火苗/热力图数据（□6 状态栏与 Dock 面板消费） */
 export async function rollerDebtSummary(): Promise<DebtSummary> {
-    return summarizeDebt(await makeRollerDeps().loadAllDays(), todayStr(), Number(dailyQuota.get()) || 3, progStorage.loadDebtClearedBefore());
+    return summarizeDebt(await makeRollerDeps().loadAllDays(), todayStr(), quotaNow(), progStorage.loadDebtClearedBefore());
 }
 
 /** 清零历史欠债（2026-11-23 鸟反馈，bear 定「手动清零」）：落「今日之前不算欠」标记。
@@ -540,11 +543,34 @@ export async function rollerTodayReads(): Promise<{ [bookID: string]: number }> 
 
 // ============ 出片硬闸（progpush □1：每书每天出片上限=档位值） ============
 
+/** 档位解析（纯，v3.40.0 可填档位）：0=不限；缺省/脏值回落 dflt；负数当不限、小数取整 */
+export function parseQuota(raw: unknown, dflt: number): number {
+    if (raw == null || raw === "") return dflt;
+    const n = Number(raw);
+    if (!Number.isFinite(n)) return dflt;
+    return Math.max(0, Math.floor(n));
+}
+
+/** 三档默认值（轻/常/冲） */
+export const QUOTA_TIERS_DEFAULT: readonly [number, number, number] = [1, 3, 5];
+
+/** 当前生效档位（每书每天出片上限）：dailyQuota 存的是选中那档的数，0=不限。
+ *  取代散落各处的 `Number(dailyQuota.get()) || 3`——那个写法会把 "0" 吞成 3 */
+export function quotaNow(): number {
+    return parseQuota(dailyQuota.get(), 3);
+}
+
+/** 三档各自的数（轻/常/冲，顺序固定），各 0=不限 */
+export function quotaTiers(): [number, number, number] {
+    return [parseQuota(quotaLight.get(), 1), parseQuota(quotaNormal.get(), 3), parseQuota(quotaRush.get(), 5)];
+}
+
 /** 闸判定（纯）：当日该书读数已达档位 且 要出的片越过当日去重锚（=开新片）。
  *  重开当前片（point=锚）/回看旧片（point<锚）恒放行——拦截≠禁读，续读自由；
  *  「读一半关页签再点书卡回来」不受闸影响。口径与 readCurve gateOpen 同源（同
  *  b 计数、同 dailyQuota 档位值）：闸拦出片动作、gate 管目标新卡 due 今/明，并存 */
 export function gateBlocked(todayRead: number, quota: number, nextPoint: number, dayAnchor: number): boolean {
+    if (quota <= 0) return false; // 不限：闸常开
     return todayRead >= quota && nextPoint > dayAnchor;
 }
 

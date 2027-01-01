@@ -11,7 +11,6 @@ import { parseBookIDFromCtime } from "./progData";
 import { progStorage } from "./ProgressiveStorage";
 import { loadBookStatuses } from "./bookStatus";
 import { siyuan } from "../../sy-tomato-plugin/src/libs/utils";
-import { dailyQuota } from "../../sy-tomato-plugin/src/libs/stores";
 import { fetchWritingPieces } from "./writeBook";
 
 /** 三徽章：✒ 摘抄 / ✱ 心得 / ✧ 到期问题 */
@@ -260,10 +259,10 @@ export function filterFleetBooks<T extends { name: string }>(books: T[], kw: str
 
 // ============ 生产侧（真实 siyuan/storage） ============
 
-import { rollerAllDays, rollerTodayReads, rollerTodayWrites } from "./roller";
+import { rollerAllDays, rollerTodayReads, rollerTodayWrites, quotaNow } from "./roller";
 
 function quotaNum(): number {
-    return Number(dailyQuota.get()) || 3;
+    return quotaNow();
 }
 
 function todayLocalStr(): string {

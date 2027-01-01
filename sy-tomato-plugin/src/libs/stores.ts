@@ -1117,6 +1117,11 @@ export const card2dailycard = settingFactory("card2dailycard", true, STORAGE_Pro
 export const cardLanding = settingFactory("cardLanding", "dailycard", STORAGE_Prog_SETTINGS, null as TSK);
 // v5 火苗档位：每日目标片数（"1"/"3"/"5"，默认 3）——滚筒欠债=Σ max(0, 当日q−当日已读)
 export const dailyQuota = settingFactory("dailyQuota", "3", STORAGE_Prog_SETTINGS, null as TSK);
+// 每日出片档位三档各自的数（轻/常/冲，v3.40.0 起可填；各 0=不限）。dailyQuota 仍只存
+// 「当前选中那档的数」——读它的地方语义不变，只是多了 0=不限（解析见 roller.parseQuota）
+export const quotaLight = settingFactory("quotaLight", "1", STORAGE_Prog_SETTINGS, null as TSK);
+export const quotaNormal = settingFactory("quotaNormal", "3", STORAGE_Prog_SETTINGS, null as TSK);
+export const quotaRush = settingFactory("quotaRush", "5", STORAGE_Prog_SETTINGS, null as TSK);
 // □3 右键退役默认关（2026-09-01 用户拍板：浮条已覆盖同款能力，右键默认清爽；设置项
 // 保留可开回，旧持久化值留着无害——存过 true 的存量用户不受影响）。涉及三开关：
 // digestmenu/piecesmenu/ProgressiveJumpMenu；重访调度族无开关恒显示，不在退役面。

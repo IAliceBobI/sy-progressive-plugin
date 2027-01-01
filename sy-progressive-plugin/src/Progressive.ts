@@ -22,7 +22,7 @@ import DigestAllDialogSvelte from "./DigestAllDialog.svelte";
 import ShowAllBooksSvelte from "./ShowAllBooks.svelte";
 import { ProgressiveStorage, progStorage } from "./ProgressiveStorage";
 import { ensureVolTableFresh, volRebuildDeps } from "./volRebuild";
-import { rollerNextBook, rollerMarkRead, rollerMarkWrite, rollerArchiveBook, gateBlocked, gateFallbackPoint, rollerTodayGate, rollerTodaysFullIDs, activeFullIDs, manualFirstExcerptGuide } from "./roller";
+import { rollerNextBook, rollerMarkRead, rollerMarkWrite, rollerArchiveBook, gateBlocked, gateFallbackPoint, rollerTodayGate, rollerTodaysFullIDs, activeFullIDs, manualFirstExcerptGuide, quotaNow } from "./roller";
 import { invalidateTailToday } from "./tailCardAppend";
 import { pieceHasChildDocs } from "./pieceGuard";
 import { convertCurrentReviewCard, mountReadCardPanelSection, unmountReadCardPanelSection } from "./readCardPanel";
@@ -44,7 +44,7 @@ import { findDocByIal, getDocIalDigestDir, parseBookIDFromCtime, latestDigestAnc
 import { PIECE_IDX_KEY, resolveOriginTarget } from "./originTrace";
 import { OpenSyFile2 } from "../../sy-tomato-plugin/src/libs/docUtils";
 import { debugLog } from "../../sy-tomato-plugin/src/libs/logUtils";
-import { dailyQuota, mobileSelectBtns, readCurveCadMaterial, readCurveMaterial, readCurveTakeover, pieceAutoCard } from "../../sy-tomato-plugin/src/libs/stores";
+import { mobileSelectBtns, readCurveCadMaterial, readCurveMaterial, readCurveTakeover, pieceAutoCard } from "../../sy-tomato-plugin/src/libs/stores";
 import { addClickEvent, progressiveBtnFloating, yieldFloatbarForMenu, restoreFloatbarAfterMenu, floatBarFollowReviewSurfaces, syncDigestTagOnReviewSurfaces, unmountDigestTagOnReviewSurfaces } from "./ProgressiveBtn";
 import { blockIconMenu, cardLanding, flashcardNotebook, piecesmenu, ProgressiveDueMenu, ProgressiveJumpMenu, ProgressiveStart2learn, storeNoteBox_selectedNotebook, windowOpenStyle } from "../../sy-tomato-plugin/src/libs/stores";
 import { getDailyCardDocID, getDailyPath } from "./FlashBox";
@@ -1928,7 +1928,7 @@ class Progressive {
         const info = await progStorage.booksInfo(bookID);
         if (!info || info.manualMode || info.writing) return false;
         const { reads, anchor } = await rollerTodayGate(bookID);
-        const quota = Number(dailyQuota.get()) || 3;
+        const quota = quotaNow();
         if (!gateBlocked(reads, quota, nextPoint, anchor)) return false;
         debugLog("floatbar", `gate block book=${bookID}(${info.bookName}) reads=${reads}/${quota} point=${nextPoint} anchor=${anchor}`, "progressive");
         return { anchor };
@@ -1939,7 +1939,7 @@ class Progressive {
      *  拦停（deleteAndNext/无锚回落失败）=报当前片（明天从它续读） */
     private async gateNotice(bookID: string) {
         const info = await progStorage.booksInfo(bookID);
-        await siyuan.pushMsg(tomatoI18n.今日已满明天从第N片继续(info?.bookName ?? "", Number(dailyQuota.get()) || 3, (info?.point ?? 0) + 1), 3000);
+        await siyuan.pushMsg(tomatoI18n.今日已满明天从第N片继续(info?.bookName ?? "", quotaNow(), (info?.point ?? 0) + 1), 3000);
     }
 
     /** 已读记账；附属动作失败只降级不阻断开片。routemap □1：point=前进后的新 point，
@@ -2653,4 +2653,3 @@ class Progressive {
 }
 
 export const prog = new Progressive();
-

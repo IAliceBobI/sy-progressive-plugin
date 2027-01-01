@@ -22,7 +22,7 @@ import { NewNodeID } from "../../sy-tomato-plugin/src/libs/globals";
 import { progStorage } from "./ProgressiveStorage";
 import * as constants from "./constants";
 import { lockWithLease } from "./lockLease";
-import { mergeMissingBooks, rollerMarkRead, rollerMarkWrite, rollerTodayReads, rollerTodayRevisits, rollerCountRevisit } from "./roller";
+import { mergeMissingBooks, rollerMarkRead, rollerMarkWrite, rollerTodayReads, rollerTodayRevisits, rollerCountRevisit, quotaNow } from "./roller";
 import { invalidateTailToday } from "./tailCardAppend";
 import { notifyFleetChanged } from "./fleetNotify";
 import { queryDigestTree } from "./digestUtils";
@@ -496,7 +496,7 @@ async function computeTargets(noCreate: boolean, readcards?: Map<string, string>
     // 素材双调度重叠防御：已在复访账（custom-pdigest-review）的素材不作目标（取次老）
     const revisiting = new Set((revisitRows ?? []).map(r => r.block_id));
     const lost = new Set([...statuses].filter(([, s]) => s.status !== "ok").map(([id]) => id));
-    const quota = Number(dailyQuota.get()) || 3;
+    const quota = quotaNow();
     const targets = new Map<string, string>();
     const gateOpen = new Map<string, boolean>();
     const readable = new Set<string>();
@@ -504,7 +504,7 @@ async function computeTargets(noCreate: boolean, readcards?: Map<string, string>
     for (const bookID of order) {
         const info = infos[bookID];
         if (!info || info.ignored || info.archived || lost.has(bookID)) continue; // 忽略/归档/丢失：曲线族 sink 沉底
-        gateOpen.set(bookID, (todayReads[bookID] ?? 0) < quota);
+        gateOpen.set(bookID, quota <= 0 || (todayReads[bookID] ?? 0) < quota); // 不限：闸常开
         // 手动书曲线层排除（fbfeat □2 后滚筒层已纳入轮转——两层独立拍板：曲线是实验
         // 特性，手动书不投影、曲线卡沉底、digest 也不自动建，语义维持）
         if (info.manualMode) continue;

@@ -9,7 +9,8 @@
     import type { FleetActions } from "./fleet";
     import type { Writable } from "svelte/store";
 
-    import { writingQuota } from "../../sy-tomato-plugin/src/libs/stores";
+    import { writingQuota, quotaLight, quotaNormal, quotaRush } from "../../sy-tomato-plugin/src/libs/stores";
+    import { parseQuota } from "./roller";
 
     let {
         panel,
@@ -26,7 +27,8 @@
         writing: Writable<{ today: number } | null>;
     } = $props();
 
-    const QUOTAS = [1, 3, 5];
+    // v3.40.0 可填档位：三档的数从设置读（轻/常/冲，各 0=不限）；按序号 key，两档同值不撞
+    const tiers = $derived([parseQuota($quotaLight, 1), parseQuota($quotaNormal, 3), parseQuota($quotaRush, 5)]);
     // □9 写作档位 1/2/3（默认 1）：达标变绿督促动笔，不封顶无欠债（与阅读侧差异）
     const WQUOTAS = [1, 2, 3];
 
@@ -137,7 +139,7 @@
         <div class="prog-fleet-today">
             <div class="prog-fleet-today-num">
                 <span class="big">{p.debt.readToday}</span>
-                <span class="total">/ {quota}</span>
+                <span class="total">{quota > 0 ? `/ ${quota}` : `· ${tomatoI18n.不限}`}</span>
                 {#if p.debt.debt > 0}
                     {#if p.debt.histDebt > 0}
                         <!-- 清零历史欠债（2026-11-23 鸟反馈）：有历史欠债时胶囊可点，点开确认菜单 -->
@@ -161,19 +163,20 @@
                 {/if}
             </div>
             <div class="prog-fleet-dots">
-                {#each Array(quota) as _, i}
+                <!-- 点行最多画 12 个（档位可填后数可能很大） -->
+                {#each Array(Math.min(quota, 12)) as _, i}
                     <span class="dot" class:lit={i < p.debt.readToday}></span>
                 {/each}
             </div>
             <div class="prog-fleet-quota" role="group" aria-label={tomatoI18n.每日目标}>
                 <span class="quota-row-tag">{tomatoI18n.阅读行标签}</span>
-                {#each QUOTAS as q (q)}
+                {#each tiers as q, i (i)}
                     <button
                         class="quota-pill"
-                        class:selected={q === quota}
-                        aria-label={tomatoI18n.每日目标N片(q)}
+                        class:selected={q === quota && tiers.indexOf(q) === i}
+                        aria-label={q > 0 ? tomatoI18n.每日目标N片(q) : tomatoI18n.每日目标不限}
                         onclick={() => q !== quota && onQuota(q)}
-                    >{tomatoI18n.档位标签(q)}·{q}</button
+                    >{tomatoI18n.档位名(i)}·{q > 0 ? q : tomatoI18n.不限}</button
                     >
                 {/each}
             </div>
@@ -314,7 +317,7 @@
                             <div class="track"><div class="fill" style="width:{bookPercent(book)}%"></div></div>
                             <div class="row sub">
                                 <span class="dots">
-                                    {#each Array(book.writing ? $writingQuota : quota) as _, i}
+                                    {#each Array(Math.min(book.writing ? $writingQuota : quota, 12)) as _, i}
                                         <span class="dot" class:lit={i < book.todayRead}></span>
                                     {/each}
                                 </span>

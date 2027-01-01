@@ -16,7 +16,7 @@ import { latestVisitNoteOfBook } from "./visitNoteQuery";
 import { progStorage } from "./ProgressiveStorage";
 import { PdigestReviewKey, ReviewKey, dueReviewSQLFor } from "./reviewQueue";
 import { onFleetChanged } from "./fleetNotify";
-import { dailyQuota } from "../../sy-tomato-plugin/src/libs/stores";
+import { dailyQuota, quotaLight, quotaNormal, quotaRush } from "../../sy-tomato-plugin/src/libs/stores";
 import { icon, siyuan } from "../../sy-tomato-plugin/src/libs/utils";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
 import { newID } from "stonev5-utils";
@@ -120,6 +120,7 @@ let wflameApp: any = null;
 let dueBellApp: any = null;
 let quotaSubStop: (() => void) | null = null;
 let notifySubStop: (() => void) | null = null;
+let tiersSubStop: (() => void)[] = [];
 /** 舰队面板挂载点（轮询瘦身信号）：思源收起/切走 dock 只 fn__none 或栏宽归零、
  *  tab 不销毁（destroy 不回调），挂载布尔恒真不可用——改判 host 渲染宽>0 即「面板此刻
  *  真可见」；reload 跨代同 _fleetActions 惯例，onunloadFleet 置 null 防悬挂 */
@@ -326,6 +327,8 @@ export function initFleet(plugin: any, actions: FleetActions) {
         }
     }, 120 * 1000);
     quotaSubStop = dailyQuota.subscribe(() => refreshFlame());
+    // v3.40.0 可填档位：三档的数改了，胶囊的标签/选中态要跟着重画（面板开着才刷）
+    tiersSubStop = [quotaLight, quotaNormal, quotaRush].map(s => s.subscribe(() => { if (fleetPanelVisible()) void refreshPanel(); }));
 }
 
 export function onunloadFleet() {
@@ -341,6 +344,8 @@ export function onunloadFleet() {
     notifySubStop = null;
     quotaSubStop?.();
     quotaSubStop = null;
+    tiersSubStop.forEach(s => s());
+    tiersSubStop = [];
     if (flameApp) {
         unmount(flameApp);
         flameApp = null;

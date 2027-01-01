@@ -7,9 +7,29 @@
         flashcardNotebook,
         initProgFloatBtnsDisable,
         pieceTailCard,
+        dailyQuota,
+        quotaLight,
+        quotaNormal,
+        quotaRush,
     } from "../../sy-tomato-plugin/src/libs/stores";
     import NotebookSelect from "../../sy-tomato-plugin/src/NotebookSelect.svelte";
     import ProgConfHelpIcon from "./ProgConfHelpIcon.svelte";
+    import { parseQuota, quotaNow, quotaTiers, QUOTA_TIERS_DEFAULT } from "./roller";
+    import { refreshFleet } from "./fleet";
+
+    // v3.40.0 可填档位（轻/常/冲，各 0=不限）：改的正好是当前选中的那档 → dailyQuota
+    // （生效值）跟着变，不然胶囊选中态悬空、出片闸还按旧数判
+    const tierStores = [quotaLight, quotaNormal, quotaRush];
+    const tierValues = $derived([$quotaLight, $quotaNormal, $quotaRush]);
+    function onTier(i: number, ev: Event & { currentTarget: HTMLInputElement }) {
+        const v = Math.min(99, parseQuota(ev.currentTarget.value, QUOTA_TIERS_DEFAULT[i]));
+        const before = quotaTiers();
+        const cur = quotaNow();
+        const wasSelected = before[i] === cur && before.indexOf(cur) === i;
+        void tierStores[i].write(String(v));
+        if (wasSelected) void dailyQuota.write(String(v));
+        void refreshFleet();
+    }
 </script>
 
 <div class="settingBox">
@@ -60,4 +80,34 @@
         />
         <span class="b3-tooltips b3-tooltips__n" aria-label={tomatoI18n.tip设置片尾收束卡}>{tomatoI18n.片尾收束卡}</span>
     </div>
+
+    <!-- v3.40.0 可填档位：轻/常/冲各填一个数（0=不限），舰队面板的胶囊按此显示 -->
+    <div>
+        <div class="section-title">{tomatoI18n.每日出片档位}</div>
+        <div class="prog-quota-row">
+            {#each tierStores as _, i (i)}
+                <label class="prog-quota-cell">
+                    <span>{tomatoI18n.档位名(i)}</span>
+                    <input
+                        type="number"
+                        class="b3-text-field"
+                        min="0"
+                        max="99"
+                        step="1"
+                        value={parseQuota(tierValues[i], QUOTA_TIERS_DEFAULT[i])}
+                        onchange={(e) => onTier(i, e)}
+                        aria-label={tomatoI18n.档位名(i)}
+                    />
+                </label>
+            {/each}
+        </div>
+        <div class="prog-quota-hint">{tomatoI18n.档位设置提示}</div>
+    </div>
 </div>
+
+<style>
+    .prog-quota-row { display: flex; gap: 14px; margin: 4px 0 2px; flex-wrap: wrap; }
+    .prog-quota-cell { display: inline-flex; align-items: center; gap: 6px; }
+    .prog-quota-cell input { width: 5em; }
+    .prog-quota-hint { opacity: 0.6; font-size: 0.9em; margin-bottom: 8px; }
+</style>

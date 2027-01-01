@@ -3,6 +3,7 @@ import { applyCardPathMode } from "./cardPathRender";
 import { openChangelogDialog } from "../../sy-tomato-plugin/src/libs/changelogDialog";
 import changelog2025 from "./changelog/2025.json";
 import changelog2026 from "./changelog/2026.json";
+import changelog2027 from "./changelog/2027.json";
 import { openHelpDialog } from "../../sy-tomato-plugin/src/libs/helpDialog";
 import helpDocs from "./help.json";
 import pluginJson from "../plugin.json";
@@ -21,7 +22,7 @@ import { digestProgressiveBox } from "./DigestProgressiveBox";
 import { openBuyDialog } from "../../sy-tomato-plugin/src/BuyDialog";
 import { isObject, Siyuan, tryFixCfg } from "../../sy-tomato-plugin/src/libs/utils";
 import { tomatoI18n } from "../../sy-tomato-plugin/src/tomatoI18n";
-import { blockIconMenu, card2dailycard, cardLanding, digSubrankOpen, floatbarExpandPref, floatbarMainBtns, floatbarFreeMainBtns, floatbarDigestMainBtns, floatbarBookMainBtns, floatbarFlatCollapsed, floatbarFlatManifest, progFloatBallPos, floatBarPos, mobileSelectBtns, mobileTopBar, cardAppendTime, flashcardShowPath, cardUnderPiece, dailyQuota, digest2dailycard, digestLanding, digestAddReadingpoint, digestGlobalSigle, digestmenu, wholeDigestMenu, cardContextMenu, reviewSchedMenu, revisitRhythmMenu, digestNoBacktraceLink, flashcardAddOriginRef, flashcardAddRefs, flashcardMultipleLnks, flashcardNotebook, hideBtnsInFlashCard, pieceTailCard, initProgFloatBtnsDisable, markOriginTextBG, materialCapsuleBorder, writingPoolUnderBook, floatbarSlotEntryShow, readCurveSweepMins, readCurveTakeover, pieceAutoCard, readCurveReadingPoint, readCurvePlainDocs,
+import { blockIconMenu, card2dailycard, cardLanding, digSubrankOpen, floatbarExpandPref, floatbarMainBtns, floatbarFreeMainBtns, floatbarDigestMainBtns, floatbarBookMainBtns, floatbarFlatCollapsed, floatbarFlatManifest, progFloatBallPos, floatBarPos, mobileSelectBtns, mobileTopBar, cardAppendTime, flashcardShowPath, cardUnderPiece, dailyQuota, quotaLight, quotaNormal, quotaRush, digest2dailycard, digestLanding, digestAddReadingpoint, digestGlobalSigle, digestmenu, wholeDigestMenu, cardContextMenu, reviewSchedMenu, revisitRhythmMenu, digestNoBacktraceLink, flashcardAddOriginRef, flashcardAddRefs, flashcardMultipleLnks, flashcardNotebook, hideBtnsInFlashCard, pieceTailCard, initProgFloatBtnsDisable, markOriginTextBG, materialCapsuleBorder, writingPoolUnderBook, floatbarSlotEntryShow, readCurveSweepMins, readCurveTakeover, pieceAutoCard, readCurveReadingPoint, readCurvePlainDocs,
     readCurvePiece, readCurveMaterial, readCurveDigest, readCurveCadMaterial, readCurveCadDigest, readCurveCadReadingPoint, readCurveCadPlain, writingQuota, revTraceEnabled, revTraceScope, revTraceScopeFromLegacy, openCardsOnOpenPiece, pieceNoBacktraceLink, extractAllNoBacktraceLink, extractNoteNoBacktraceLink, extractNoteNoBlankLine, piecesmenu, ProgressiveJumpMenu, ProgressiveStart2learn, ProgressiveDueMenu, userID, userToken, licenseCloudSynced, claimActive, windowOpenStyle, slotTreeExpanded } from "../../sy-tomato-plugin/src/libs/stores";
 import { STORAGE_Prog_SETTINGS } from "../../sy-tomato-plugin/src/constants";
 import { STORAGE_BOOKS, STORAGE_PROGDATA, STORAGE_READING_ORDER, STORAGE_DEBT_CLEARED } from "./constants";
@@ -68,7 +69,7 @@ import { copyDigestsToPool, moveDigestsToPool } from "./writeBook";
 import { split就地断句, splitInPlaceCommand } from "./splitInPlace";
 
 // 更新日志按年拆分存储（src/changelog/<年>.json，当年文件追加、往年冻结），此处组装倒序全集
-const changelog = [...changelog2026, ...changelog2025];
+const changelog = [...changelog2027, ...changelog2026, ...changelog2025];
 
 function loadStore(plugin: BaseTomatoPlugin) {
     userToken.load(plugin);
@@ -76,6 +77,9 @@ function loadStore(plugin: BaseTomatoPlugin) {
     licenseCloudSynced.load(plugin);
     claimActive.load(plugin);
     dailyQuota.load(plugin);
+    quotaLight.load(plugin);
+    quotaNormal.load(plugin);
+    quotaRush.load(plugin);
     digestAddReadingpoint.load(plugin);
     digestGlobalSigle.load(plugin);
     ProgressiveJumpMenu.load(plugin);
