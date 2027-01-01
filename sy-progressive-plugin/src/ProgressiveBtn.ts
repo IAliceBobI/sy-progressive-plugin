@@ -657,7 +657,13 @@ interface RevTagMount {
 }
 
 const revTagMounts = new Map<HTMLElement, RevTagMount>();
-/** 正在问内核「这张卡是不是摘抄」的面：会话根 → 块号。问回来了面已经翻到别的卡上，这一轮就作废 */
+/** 换卡后等多久再问内核「这张卡是不是摘抄」（群反馈 650189 01-01：复习翻卡卡顿）。
+ *  快速连翻（评分→下一张→评分）每张卡都发 getBlockAttrs + 挂胶囊那一串查询，和内核自己的
+ *  翻卡加载抢内核；先等这一小会儿，等的期间又翻了就一张都不问，停在卡上才挂。
+ *  测试里设 0=零 yield，既有用例的时序一个不动。 */
+export const revTagDebounce = { ms: 300 };
+/** 正在问内核「这张卡是不是摘抄」的面：会话根 → 块号（含防抖等待期）。问回来了面已经翻到
+ *  别的卡上，这一轮就作废 */
 const revTagAsking = new Map<HTMLElement, string>();
 
 function unmountRevTag(session: HTMLElement): void {
@@ -756,6 +762,10 @@ export async function syncDigestTagOnReviewSurfaces(changed: ReviewSurface[], do
         revTagAsking.set(s.session, now.blockID);
         unmountRevTag(s.session);
         clearReviewFaceMarks(s.session);
+        // 先等一小会儿再问（revTagDebounce 头注）：等的期间又翻了页，revTagAsking 已被下一张
+        // 覆盖，醒来发现不是自己就作废——那一轮自己会挂。旧卡的壳/痕迹上面已经清了，不等。
+        if (revTagDebounce.ms > 0) await new Promise(resolve => setTimeout(resolve, revTagDebounce.ms));
+        if (revTagAsking.get(s.session) !== now.blockID) continue;
         let attrs: Record<string, string> | null = null;
         try {
             attrs = ((await siyuan.getBlockAttrs(now.blockID)) ?? null) as Record<string, string> | null;

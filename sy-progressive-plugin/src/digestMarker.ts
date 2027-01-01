@@ -310,18 +310,34 @@ export function markDigestTag(protyle: any) {
     tag.setAttribute("contenteditable", "false");
     tag.innerHTML = `<svg><use xlink:href="#iconProgQuill"></use></svg>${label}`;
     // hover 来源提示：aria-label 驱动 #prog-float-tip 单例（自建元素对思源 tip 生态隐身，
-    // □10/□1 坑）；来源名异步补，未就绪时 hover 无 tip 功能不受损（floatTip 语义）。
-    // need-0925-02：判定收编 srcReachOf 两态（原只看 getBlockInfo null——刚关的笔记本
-    // blocktree 未清时 code 0 照常返回，胶囊会误显来源名如无其事）；closed 态显
-    // 「来源在关闭的笔记本」小字。tip 随本挂点同链同权：日常打开/复习界面不分场景。
+    // □10/□1 坑）。need-0925-02：判定收编 srcReachOf 两态（原只看 getBlockInfo null——
+    // 刚关的笔记本 blocktree 未清时 code 0 照常返回，胶囊会误显来源名如无其事）；closed
+    // 态显「来源在关闭的笔记本」小字。tip 随本挂点同链同权：日常打开/复习界面不分场景。
+    // 懒查（群反馈 650189 01-01：复习翻卡卡顿）：srcReachOf=getBlockInfo+lsNotebooks 两连，
+    // 出场链五事件+每翻一张卡重挂一次就重发两请求，而 tip 只有 hover 才看得见——改为首次
+    // mouseenter 才发。挂载时先落只有类型名的临时 aria-label（首次 hover 立刻有 tip，不等
+    // 查询），查到了还在指针下就补弹完整文案（showFloatTip 同宿主重弹放行）。
     const parentID = wys.getAttribute("custom-pdigest-parent-id");
     if (parentID) {
-        srcReachOf(parentID).then((r) => {
-            tag.setAttribute("aria-label", digestTagTipOf(label, r));
-        }).catch(() => { });
-        // tipOwnedByOther 守卫（B2）：浮条 tip 占单例时指针穿透命中本胶囊不偷换/偷藏
-        tag.addEventListener("mouseenter", () => { if (!tipOwnedByOther(tag)) showFloatTip(tag); });
-        tag.addEventListener("mouseleave", () => { if (!tipOwnedByOther(tag)) hideFloatTip(tag); });
+        tag.setAttribute("aria-label", label);
+        let reachAsked = false, hovered = false;
+        tag.addEventListener("mouseenter", () => {
+            hovered = true;
+            if (!reachAsked) {
+                reachAsked = true;
+                srcReachOf(parentID).then((r) => {
+                    if (!tag.isConnected) return;
+                    tag.setAttribute("aria-label", digestTagTipOf(label, r));
+                    if (hovered && !tipOwnedByOther(tag)) showFloatTip(tag);
+                }).catch(() => { });
+            }
+            // tipOwnedByOther 守卫（B2）：浮条 tip 占单例时指针穿透命中本胶囊不偷换/偷藏
+            if (!tipOwnedByOther(tag)) showFloatTip(tag);
+        });
+        tag.addEventListener("mouseleave", () => {
+            hovered = false;
+            if (!tipOwnedByOther(tag)) hideFloatTip(tag);
+        });
     }
     tag.addEventListener("click", (ev) => {
         ev.stopPropagation();
